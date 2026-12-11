@@ -976,8 +976,32 @@ export interface MockInterviewQuestion {
   keyConceptsExpected: string[];
 }
 
+export interface InterviewPersonalityProfile {
+  problemSolvingStyle: string;
+  communicationStyle: string;
+  ownershipScore: number;
+  collaborationScore: number;
+  composureScore: number;
+  observedTraits: string[];
+  personalitySummary: string;
+}
+
 export interface InterviewEvaluation {
   score: number;
+  transcript?: string;
+  readiness?: {
+    overall: number;
+    technical: number;
+    behavioral: number;
+    communication: number;
+    roleFit: number;
+  };
+  hiringEstimate?: {
+    probability: number;
+    confidence: "low" | "medium" | "high";
+    recommendation: "strongly_promising" | "promising" | "needs_practice" | "not_ready";
+  };
+  personalityProfile?: InterviewPersonalityProfile;
   starRubric: {
     situation: { present: boolean; note: string };
     task: { present: boolean; note: string };
@@ -1022,6 +1046,10 @@ export async function startMockInterviewSession(params: {
 export async function evaluateMockInterviewAnswer(params: {
   question: string;
   answer: string;
+  audioAnswer?: {
+    data: string;
+    mimeType: string;
+  };
   category?: string;
   targetSkillOrTopic?: string;
   role?: string;

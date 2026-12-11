@@ -64,6 +64,33 @@ test("mock interview jobs accept Indonesian and English and default to Indonesia
     }).success,
     false
   );
+  assert.equal(
+    aiJobRequestSchema.safeParse({
+      ...evaluateInput,
+      input: {
+        ...evaluateInput.input,
+        answer: "",
+        audioAnswer: {
+          data: "UklGRiQAAABXQVZFZm10IBAAAAABAAEAQB8AAEAfAAABAAgAZGF0YQAAAAA=",
+          mimeType: "audio/webm;codecs=opus",
+        },
+      },
+    }).success,
+    true
+  );
+  assert.equal(
+    aiJobRequestSchema.safeParse({
+      ...evaluateInput,
+      input: {
+        ...evaluateInput.input,
+        audioAnswer: {
+          data: "UklGRiQAAABXQVZFZm10IBAAAAABAAEAQB8AAEAfAAABAAgAZGF0YQAAAAA=",
+          mimeType: "text/plain",
+        },
+      },
+    }).success,
+    false
+  );
 });
 
 test("English fallback interview questions and short-answer feedback use English", async () => {
@@ -229,6 +256,90 @@ test("interview questions and adaptive follow-ups use company and job-descriptio
     assert.match(prompts[1], /Remaining interviewer turns after this answer: 2/);
     assert.match(prompts[3], /Not sure\./);
     assert.match(prompts[2], /How would you monitor duplicate payment attempts/);
+  } finally {
+    GoogleGenerativeAI.prototype.getGenerativeModel = originalGetGenerativeModel;
+    if (originalApiKey === undefined) delete process.env.GEMINI_API_KEY;
+    else process.env.GEMINI_API_KEY = originalApiKey;
+  }
+});
+
+test("audio answer attachment forwards inlineData audio and returns transcript + personalityProfile", async () => {
+  const originalApiKey = process.env.GEMINI_API_KEY;
+  const originalGetGenerativeModel = GoogleGenerativeAI.prototype.getGenerativeModel;
+  let capturedInput = null;
+  process.env.GEMINI_API_KEY = "test-key";
+  GoogleGenerativeAI.prototype.getGenerativeModel = function () {
+    return {
+      generateContent: async (input) => {
+        capturedInput = input;
+        return {
+          response: {
+            text: () =>
+              JSON.stringify({
+                score: 82,
+                transcript: "Saya memakai Redis lock dan idempotency key.",
+                starRubric: {
+                  situation: { present: true, note: "Jelas" },
+                  task: { present: true, note: "Jelas" },
+                  action: { present: true, note: "Konkret" },
+                  result: { present: false, note: "Perlu metrik" },
+                },
+                technicalAccuracy: { score: 84, feedback: "Tepat." },
+                matchedKeywords: ["Redis", "Idempotency"],
+                missingKeywords: [],
+                strengths: ["Jelas dan terstruktur"],
+                improvements: ["Tambahkan metrik dampak"],
+                idealAnswer: "Contoh latihan.",
+                readiness: {
+                  overall: 82,
+                  technical: 84,
+                  behavioral: 78,
+                  communication: 83,
+                  roleFit: 82,
+                },
+                hiringEstimate: {
+                  probability: 80,
+                  confidence: "medium",
+                  recommendation: "strongly_promising",
+                },
+                personalityProfile: {
+                  problemSolvingStyle: "Analitis & terstruktur",
+                  communicationStyle: "Lugas dan jelas",
+                  ownershipScore: 85,
+                  collaborationScore: 78,
+                  composureScore: 84,
+                  observedTraits: ["Terstruktur", "Berorientasi solusi"],
+                  personalitySummary: "Menunjukkan pola pikir sistematis saat menjelaskan arsitektur.",
+                },
+                interviewerResponse: "Pilihan Redis lock menarik. Bagaimana jika Redis failover?",
+                nextTurnType: "complete",
+                nextQuestion: null,
+              }),
+          },
+        };
+      },
+    };
+  };
+
+  try {
+    const result = await evaluateInterviewAnswer({
+      question: "Bagaimana mencegah race condition saat checkout?",
+      answer: "",
+      audioAnswer: {
+        data: "UklGRiQAAABXQVZFZm10IBAAAAABAAEAQB8AAEAfAAABAAgAZGF0YQAAAAA=",
+        mimeType: "audio/webm;codecs=opus",
+      },
+      companyName: "Nusantara Pay",
+      jobDescription: "Backend Node.js and Redis engineer.",
+      remainingTurns: 0,
+      language: "id",
+    });
+
+    assert.equal(Array.isArray(capturedInput), true);
+    assert.equal(capturedInput[1].inlineData.mimeType, "audio/webm");
+    assert.equal(result.transcript, "Saya memakai Redis lock dan idempotency key.");
+    assert.equal(result.personalityProfile?.ownershipScore, 85);
+    assert.equal(result.hiringEstimate?.recommendation, "strongly_promising");
   } finally {
     GoogleGenerativeAI.prototype.getGenerativeModel = originalGetGenerativeModel;
     if (originalApiKey === undefined) delete process.env.GEMINI_API_KEY;

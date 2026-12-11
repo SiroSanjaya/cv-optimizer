@@ -1,5 +1,14 @@
-import React, { useState, useEffect, useRef, useCallback } from "react";
+import React, { useState, useEffect, useRef, useCallback, useMemo } from "react";
 import { Link } from "react-router-dom";
+import toast from "react-hot-toast";
+import {
+  ResponsiveContainer,
+  RadarChart,
+  PolarGrid,
+  PolarAngleAxis,
+  PolarRadiusAxis,
+  Radar,
+} from "recharts";
 import { Header } from "../components/Header";
 import { useAuth } from "../context/AuthContextValue";
 import { getSessionCvSkills } from "../lib/sessionProfile";
@@ -8,12 +17,18 @@ import {
   evaluateMockInterviewAnswer,
   getCareerProfile,
   getCvVersions,
+  getSavedJobs,
+  getApplications,
   type MockInterviewQuestion,
   type InterviewEvaluation,
+  type SavedJob,
+  type ApplicationItem,
 } from "../lib/api";
 import {
+  blobToBase64,
   calculateAnswerDeliveryMetrics,
   countLongPauses,
+  pickBestSpeechVoice,
   type AnswerDeliveryMetrics,
 } from "../lib/interviewDelivery";
 import {
@@ -34,6 +49,16 @@ import {
   EyeOff,
   Languages,
   Volume2 as VolumeIcon,
+  Radio,
+  Video,
+  VideoOff,
+  Copy,
+  Building2,
+  Briefcase,
+  ShieldCheck,
+  UserCheck,
+  Activity,
+  Gauge,
 } from "lucide-react";
 
 interface SpeechRecognitionResultLike {
@@ -59,12 +84,39 @@ interface SpeechRecognitionLike {
 
 type SpeechRecognitionConstructor = new () => SpeechRecognitionLike;
 
+interface FinalizedRecording {
+  blob: Blob | null;
+  url: string | null;
+  durationMs: number;
+}
+
+interface EvaluationHistoryItem {
+  question: MockInterviewQuestion;
+  answer: string;
+  evaluation: InterviewEvaluation;
+  audioUrl?: string;
+  deliveryMetrics?: AnswerDeliveryMetrics;
+}
+
+const MAX_AUDIO_FALLBACK_BYTES = 2_800_000;
+const SILENCE_TRIGGER_MS = 4500;
+const AUTO_SUBMIT_COUNTDOWN_SEC = 3;
+const WAVEFORM_BAR_COUNT = 18;
+
 function getSpeechRecognitionConstructor(): SpeechRecognitionConstructor | undefined {
+  if (typeof window === "undefined") return undefined;
   const browserWindow = window as Window & {
     SpeechRecognition?: SpeechRecognitionConstructor;
     webkitSpeechRecognition?: SpeechRecognitionConstructor;
   };
   return browserWindow.SpeechRecognition ?? browserWindow.webkitSpeechRecognition;
+}
+
+function formatDuration(seconds: number): string {
+  const safe = Math.max(0, Math.floor(seconds));
+  const mins = Math.floor(safe / 60);
+  const secs = safe % 60;
+  return `${String(mins).padStart(2, "0")}:${String(secs).padStart(2, "0")}`;
 }
 
 export function InterviewPage() {
@@ -77,17 +129,58 @@ export function InterviewPage() {
   const [companyName, setCompanyName] = useState(
     () => sessionStorage.getItem("interview_target_company") || ""
   );
-  const [level, setLevel] = useState("Mid-Senior");
-  const [interviewType, setInterviewType] = useState<"technical" | "behavioral" | "system_design" | "mixed">("mixed");
+  const [level, setLevel] = useState("Mid-Level");
+  const [interviewType, setInterviewType] = useState<
+    "technical" | "behavioral" | "system_design" | "mixed"
+  >("mixed");
   const [questionCount, setQuestionCount] = useState(3);
   const [language, setLanguage] = useState<"id" | "en">("id");
-  const [voiceMode, setVoiceMode] = useState(
-    () => typeof window !== "undefined" && Boolean(getSpeechRecognitionConstructor())
-  );
   const [customJobDesc, setCustomJobDesc] = useState(
     () => sessionStorage.getItem("interview_target_job") || ""
   );
-  const [recordAudioLocally, setRecordAudioLocally] = useState(false);
+
+  // Quick-fill jobs/applications from account
+  const [savedJobs, setSavedJobs] = useState<SavedJob[]>([]);
+  const [savedApps, setSavedApps] = useState<ApplicationItem[]>([]);
+
+  // Voice & recording preferences
+  const speechSupported =
+    typeof window !== "undefined" && Boolean(getSpeechRecognitionConstructor());
+  const speechOutputSupported =
+    typeof window !== "undefined" && "speechSynthesis" in window;
+  const audioRecordingSupported =
+    typeof window !== "undefined" &&
+    typeof navigator !== "undefined" &&
+    typeof MediaRecorder !== "undefined" &&
+    Boolean(navigator.mediaDevices?.getUserMedia);
+
+  const [voiceMode, setVoiceMode] = useState(
+    () =>
+      typeof window !== "undefined" &&
+      (Boolean(getSpeechRecognitionConstructor()) ||
+        (typeof MediaRecorder !== "undefined" &&
+          Boolean(navigator.mediaDevices?.getUserMedia)))
+  );
+  const [recordAudioLocally, setRecordAudioLocally] = useState(() => audioRecordingSupported);
+  const [autoSubmitOnSilence, setAutoSubmitOnSilence] = useState(true);
+  const [speechRate, setSpeechRate] = useState<number>(1.0);
+  const [voices, setVoices] = useState<SpeechSynthesisVoice[]>(() =>
+    speechOutputSupported ? window.speechSynthesis.getVoices() : []
+  );
+
+  // Pre-flight hardware check state
+  const [isTestingHardware, setIsTestingHardware] = useState(false);
+  const [micTestLevel, setMicTestLevel] = useState(0);
+  const [hardwareStatus, setHardwareStatus] = useState<string | null>(null);
+  const testMicStreamRef = useRef<MediaStream | null>(null);
+  const testMicAudioCtxRef = useRef<AudioContext | null>(null);
+  const testMicRafRef = useRef<number | null>(null);
+  const testMicTimeoutRef = useRef<number | null>(null);
+
+  // Optional local camera preview (never uploaded)
+  const [cameraEnabled, setCameraEnabled] = useState(false);
+  const cameraStreamRef = useRef<MediaStream | null>(null);
+  const videoPreviewRef = useRef<HTMLVideoElement | null>(null);
 
   // Flow state
   const [step, setStep] = useState<"setup" | "interviewing" | "completed">("setup");
@@ -99,33 +192,33 @@ export function InterviewPage() {
   const [activeQuestion, setActiveQuestion] = useState<MockInterviewQuestion | null>(null);
   const [isFollowUp, setIsFollowUp] = useState(false);
   const [followUpDepth, setFollowUpDepth] = useState(0);
-  const [showQuestionText, setShowQuestionText] = useState(false);
-  const [showTranscript, setShowTranscript] = useState(false);
+  const [showQuestionText, setShowQuestionText] = useState(true);
 
-  // Answering state
+  // Answering & evaluation state
   const [userAnswer, setUserAnswer] = useState("");
   const [currentEvaluation, setCurrentEvaluation] = useState<InterviewEvaluation | null>(null);
-  const [evaluationsHistory, setEvaluationsHistory] = useState<{
-    question: MockInterviewQuestion;
-    answer: string;
-    evaluation: InterviewEvaluation;
-    audioUrl?: string;
-    deliveryMetrics?: AnswerDeliveryMetrics;
-  }[]>([]);
+  const [evaluationsHistory, setEvaluationsHistory] = useState<EvaluationHistoryItem[]>([]);
 
-  // Audio / Speech-to-text
+  // Audio / Speech-to-text state
   const [isRecording, setIsRecording] = useState(false);
   const [isStartingRecording, setIsStartingRecording] = useState(false);
   const [isFinalizingRecording, setIsFinalizingRecording] = useState(false);
-  const [isFinalizingTranscript, setIsFinalizingTranscript] = useState(false);
   const [isSpeaking, setIsSpeaking] = useState(false);
   const [recordingUrl, setRecordingUrl] = useState<string | null>(null);
   const [recordedDurationMs, setRecordedDurationMs] = useState(0);
   const [recordingElapsedSeconds, setRecordingElapsedSeconds] = useState(0);
+  const [waveformBars, setWaveformBars] = useState<number[]>(() =>
+    Array.from({ length: WAVEFORM_BAR_COUNT }, () => 12)
+  );
+  const [autoSubmitCountdown, setAutoSubmitCountdown] = useState<number | null>(null);
   const [deliveryMetrics, setDeliveryMetrics] = useState<AnswerDeliveryMetrics | null>(null);
   const [deliveryWarning, setDeliveryWarning] = useState<string | null>(null);
+
+  // Refs for race-free audio lifecycle
   const recognitionRef = useRef<SpeechRecognitionLike | null>(null);
   const speechAnswerRef = useRef("");
+  const answerSilenceTimerRef = useRef<number | null>(null);
+  const countdownIntervalRef = useRef<number | null>(null);
   const recorderRef = useRef<MediaRecorder | null>(null);
   const audioStreamRef = useRef<MediaStream | null>(null);
   const audioChunksRef = useRef<Blob[]>([]);
@@ -135,21 +228,261 @@ export function InterviewPage() {
   const recordedDurationMsRef = useRef(0);
   const discardActiveRecordingRef = useRef(false);
   const recordingAttemptRef = useRef(0);
-  const speechSupported =
-    typeof window !== "undefined" && Boolean(getSpeechRecognitionConstructor());
-  const speechOutputSupported =
-    typeof window !== "undefined" && "speechSynthesis" in window;
-  const audioRecordingSupported =
-    typeof window !== "undefined" &&
-    typeof navigator !== "undefined" &&
-    typeof MediaRecorder !== "undefined" &&
-    Boolean(navigator.mediaDevices?.getUserMedia);
+  const recorderStopPromiseRef = useRef<Promise<FinalizedRecording> | null>(null);
+  const recorderStopResolverRef = useRef<((value: FinalizedRecording) => void) | null>(null);
+  const liveAudioCtxRef = useRef<AudioContext | null>(null);
+  const liveWaveformRafRef = useRef<number | null>(null);
+  const speechKeepAliveRef = useRef<number | null>(null);
+  const handleSubmitAnswerRef = useRef<() => Promise<void>>(async () => {});
+  const startRecordingRef = useRef<() => Promise<void>>(async () => {});
 
-  const discardCurrentRecording = () => {
+  // Load voices & subscribe to voiceschanged
+  useEffect(() => {
+    if (!speechOutputSupported) return;
+    const syncVoices = () => {
+      const available = window.speechSynthesis.getVoices();
+      if (available.length) setVoices(available);
+    };
+    syncVoices();
+    window.speechSynthesis.addEventListener("voiceschanged", syncVoices);
+    return () => {
+      window.speechSynthesis.removeEventListener("voiceschanged", syncVoices);
+    };
+  }, [speechOutputSupported]);
+
+  // Clear one-time handoff sessionStorage & load saved jobs/apps for quick-fill
+  useEffect(() => {
+    sessionStorage.removeItem("interview_target_job");
+    sessionStorage.removeItem("interview_target_role");
+    sessionStorage.removeItem("interview_target_company");
+
+    if (!user?.id) return;
+    let active = true;
+    void Promise.allSettled([getSavedJobs(), getApplications()]).then(([jobsRes, appsRes]) => {
+      if (!active) return;
+      if (jobsRes.status === "fulfilled") setSavedJobs(jobsRes.value.slice(0, 6));
+      if (appsRes.status === "fulfilled") setSavedApps(appsRes.value.slice(0, 6));
+    });
+    return () => {
+      active = false;
+    };
+  }, [user?.id]);
+
+  const stopWaveformMonitor = useCallback(() => {
+    if (liveWaveformRafRef.current !== null) {
+      window.cancelAnimationFrame(liveWaveformRafRef.current);
+      liveWaveformRafRef.current = null;
+    }
+    if (liveAudioCtxRef.current) {
+      void liveAudioCtxRef.current.close().catch(() => {});
+      liveAudioCtxRef.current = null;
+    }
+    setWaveformBars(Array.from({ length: WAVEFORM_BAR_COUNT }, () => 12));
+  }, []);
+
+  const startWaveformMonitor = useCallback(
+    (stream: MediaStream) => {
+      stopWaveformMonitor();
+      const browserWindow = window as Window & {
+        webkitAudioContext?: typeof AudioContext;
+      };
+      const AudioCtx = window.AudioContext ?? browserWindow.webkitAudioContext;
+      if (!AudioCtx) return;
+
+      try {
+        const ctx = new AudioCtx();
+        const analyser = ctx.createAnalyser();
+        analyser.fftSize = 64;
+        const source = ctx.createMediaStreamSource(stream);
+        source.connect(analyser);
+        liveAudioCtxRef.current = ctx;
+
+        const data = new Uint8Array(analyser.frequencyBinCount);
+        const tick = () => {
+          analyser.getByteFrequencyData(data);
+          const nextBars: number[] = [];
+          const stepSize = Math.max(1, Math.floor(data.length / WAVEFORM_BAR_COUNT));
+          for (let i = 0; i < WAVEFORM_BAR_COUNT; i += 1) {
+            const val = data[Math.min(data.length - 1, i * stepSize)] ?? 0;
+            nextBars.push(Math.max(12, Math.min(100, Math.round((val / 255) * 100))));
+          }
+          setWaveformBars(nextBars);
+          liveWaveformRafRef.current = window.requestAnimationFrame(tick);
+        };
+        liveWaveformRafRef.current = window.requestAnimationFrame(tick);
+      } catch {
+        // Ignore visualizer failure if AudioContext is blocked
+      }
+    },
+    [stopWaveformMonitor]
+  );
+
+  const clearAnswerSilenceTimer = useCallback(() => {
+    if (answerSilenceTimerRef.current !== null) {
+      window.clearTimeout(answerSilenceTimerRef.current);
+      answerSilenceTimerRef.current = null;
+    }
+    if (countdownIntervalRef.current !== null) {
+      window.clearInterval(countdownIntervalRef.current);
+      countdownIntervalRef.current = null;
+    }
+    setAutoSubmitCountdown(null);
+  }, []);
+
+  const stopHardwareTest = useCallback(() => {
+    if (testMicTimeoutRef.current !== null) {
+      window.clearTimeout(testMicTimeoutRef.current);
+      testMicTimeoutRef.current = null;
+    }
+    if (testMicRafRef.current !== null) {
+      window.cancelAnimationFrame(testMicRafRef.current);
+      testMicRafRef.current = null;
+    }
+    if (testMicAudioCtxRef.current) {
+      void testMicAudioCtxRef.current.close().catch(() => {});
+      testMicAudioCtxRef.current = null;
+    }
+    testMicStreamRef.current?.getTracks().forEach((t) => t.stop());
+    testMicStreamRef.current = null;
+    setIsTestingHardware(false);
+    setMicTestLevel(0);
+  }, []);
+
+  const stopCamera = useCallback(() => {
+    cameraStreamRef.current?.getTracks().forEach((t) => t.stop());
+    cameraStreamRef.current = null;
+    if (videoPreviewRef.current) {
+      videoPreviewRef.current.srcObject = null;
+    }
+    setCameraEnabled(false);
+  }, []);
+
+  const toggleCamera = async () => {
+    if (cameraEnabled) {
+      stopCamera();
+      return;
+    }
+    if (!navigator.mediaDevices?.getUserMedia) {
+      toast.error("Kamera tidak didukung di browser ini.");
+      return;
+    }
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({
+        video: { facingMode: "user", width: { ideal: 640 }, height: { ideal: 480 } },
+      });
+      cameraStreamRef.current = stream;
+      setCameraEnabled(true);
+      window.requestAnimationFrame(() => {
+        if (videoPreviewRef.current) {
+          videoPreviewRef.current.srcObject = stream;
+        }
+      });
+    } catch {
+      toast.error("Izin kamera ditolak atau kamera tidak ditemukan.");
+    }
+  };
+
+  useEffect(() => {
+    if (cameraEnabled && videoPreviewRef.current && cameraStreamRef.current) {
+      videoPreviewRef.current.srcObject = cameraStreamRef.current;
+    }
+  }, [cameraEnabled, step]);
+
+  const stopSpeechOutput = useCallback(() => {
+    if (speechKeepAliveRef.current !== null) {
+      window.clearInterval(speechKeepAliveRef.current);
+      speechKeepAliveRef.current = null;
+    }
+    if (speechOutputSupported) {
+      window.speechSynthesis.cancel();
+    }
+    setIsSpeaking(false);
+  }, [speechOutputSupported]);
+
+  const speakText = useCallback(
+    (text: string, onComplete?: () => void) => {
+      if (!speechOutputSupported || !text.trim()) {
+        onComplete?.();
+        return;
+      }
+
+      stopSpeechOutput();
+      const utterance = new SpeechSynthesisUtterance(text);
+      const locale = language === "id" ? "id-ID" : "en-US";
+      utterance.lang = locale;
+      utterance.rate = speechRate;
+      utterance.pitch = 1;
+
+      const availableVoices = voices.length ? voices : window.speechSynthesis.getVoices();
+      const bestVoice = pickBestSpeechVoice(availableVoices, language);
+      if (bestVoice) utterance.voice = bestVoice;
+
+      let finished = false;
+      const finishOnce = (invokeComplete: boolean) => {
+        if (finished) return;
+        finished = true;
+        if (speechKeepAliveRef.current !== null) {
+          window.clearInterval(speechKeepAliveRef.current);
+          speechKeepAliveRef.current = null;
+        }
+        setIsSpeaking(false);
+        if (invokeComplete) onComplete?.();
+      };
+
+      utterance.onstart = () => {
+        setIsSpeaking(true);
+        // Chromium workaround: keep long speech synthesis utterances from pausing silently
+        speechKeepAliveRef.current = window.setInterval(() => {
+          if (window.speechSynthesis.speaking && !window.speechSynthesis.paused) {
+            window.speechSynthesis.pause();
+            window.speechSynthesis.resume();
+          }
+        }, 10000);
+      };
+      utterance.onend = () => finishOnce(true);
+      utterance.onerror = () => finishOnce(false);
+
+      window.speechSynthesis.speak(utterance);
+    },
+    [language, speechOutputSupported, speechRate, stopSpeechOutput, voices]
+  );
+
+  const unlockSpeechSynthesis = useCallback(() => {
+    if (!speechOutputSupported) return;
+    try {
+      window.speechSynthesis.cancel();
+      const primer = new SpeechSynthesisUtterance("");
+      primer.volume = 0;
+      window.speechSynthesis.speak(primer);
+    } catch {
+      // Ignore unlock failures
+    }
+  }, [speechOutputSupported]);
+
+  const discardCurrentRecording = useCallback(() => {
+    clearAnswerSilenceTimer();
+    stopWaveformMonitor();
     recordingAttemptRef.current += 1;
     discardActiveRecordingRef.current = true;
+    const recognition = recognitionRef.current;
+    recognitionRef.current = null;
+    try {
+      recognition?.stop();
+    } catch {
+      // ignore
+    }
     const recorder = recorderRef.current;
-    if (recorder && recorder.state !== "inactive") recorder.stop();
+    if (recorder && recorder.state !== "inactive") {
+      try {
+        recorder.stop();
+      } catch {
+        // ignore
+      }
+    }
+    recorderStopResolverRef.current?.({ blob: null, url: null, durationMs: 0 });
+    recorderStopResolverRef.current = null;
+    recorderStopPromiseRef.current = null;
+
     audioStreamRef.current?.getTracks().forEach((track) => track.stop());
     audioStreamRef.current = null;
     recorderRef.current = null;
@@ -157,27 +490,30 @@ export function InterviewPage() {
     audioBlobRef.current = null;
     recordingStartedAtRef.current = null;
     recordedDurationMsRef.current = 0;
-    if (recordingUrl) {
-      URL.revokeObjectURL(recordingUrl);
-      audioUrlsRef.current.delete(recordingUrl);
-    }
-    setRecordingUrl(null);
+    setRecordingUrl((prev) => {
+      if (prev) {
+        URL.revokeObjectURL(prev);
+        audioUrlsRef.current.delete(prev);
+      }
+      return null;
+    });
     setRecordedDurationMs(0);
     setRecordingElapsedSeconds(0);
+    setIsRecording(false);
     setIsStartingRecording(false);
     setIsFinalizingRecording(false);
-    setIsFinalizingTranscript(false);
     setDeliveryMetrics(null);
     setDeliveryWarning(null);
-  };
+  }, [clearAnswerSilenceTimer, stopWaveformMonitor]);
 
-  const discardSessionRecordings = () => {
+  const discardSessionRecordings = useCallback(() => {
     discardCurrentRecording();
     for (const url of audioUrlsRef.current) URL.revokeObjectURL(url);
     audioUrlsRef.current.clear();
-  };
+  }, [discardCurrentRecording]);
 
-  const clearCurrentAnswerAudio = () => {
+  const clearCurrentAnswerAudio = useCallback(() => {
+    clearAnswerSilenceTimer();
     setRecordingUrl(null);
     setRecordedDurationMs(0);
     setRecordingElapsedSeconds(0);
@@ -185,17 +521,504 @@ export function InterviewPage() {
     setDeliveryWarning(null);
     audioBlobRef.current = null;
     recordedDurationMsRef.current = 0;
+    recorderStopPromiseRef.current = null;
+    recorderStopResolverRef.current = null;
+  }, [clearAnswerSilenceTimer]);
+
+  const stopRecordingAndFinalize = useCallback(async (): Promise<FinalizedRecording> => {
+    clearAnswerSilenceTimer();
+    stopWaveformMonitor();
+
+    const recognition = recognitionRef.current;
+    recognitionRef.current = null;
+    if (recognition) {
+      try {
+        recognition.stop();
+      } catch {
+        // ignore
+      }
+    }
+
+    const recorder = recorderRef.current;
+    const pendingPromise = recorderStopPromiseRef.current;
+    if (recorder && recorder.state !== "inactive") {
+      setIsFinalizingRecording(true);
+      try {
+        recorder.stop();
+      } catch {
+        // ignore
+      }
+    }
+    setIsRecording(false);
+
+    if (pendingPromise) {
+      const result = await Promise.race([
+        pendingPromise,
+        new Promise<FinalizedRecording>((resolve) => {
+          window.setTimeout(() => {
+            resolve({
+              blob: audioBlobRef.current,
+              url: null,
+              durationMs: recordedDurationMsRef.current,
+            });
+          }, 1800);
+        }),
+      ]);
+      setIsFinalizingRecording(false);
+      return result;
+    }
+
+    setIsFinalizingRecording(false);
+    return {
+      blob: audioBlobRef.current,
+      url: recordingUrl,
+      durationMs: recordedDurationMsRef.current,
+    };
+  }, [clearAnswerSilenceTimer, recordingUrl, stopWaveformMonitor]);
+
+  const scheduleSilenceAutoSubmit = useCallback(() => {
+    if (!autoSubmitOnSilence) return;
+    clearAnswerSilenceTimer();
+
+    answerSilenceTimerRef.current = window.setTimeout(() => {
+      answerSilenceTimerRef.current = null;
+      const transcript = speechAnswerRef.current.trim();
+      if (transcript.length < 6 && !recorderRef.current) return;
+
+      let remaining = AUTO_SUBMIT_COUNTDOWN_SEC;
+      setAutoSubmitCountdown(remaining);
+      countdownIntervalRef.current = window.setInterval(() => {
+        remaining -= 1;
+        if (remaining <= 0) {
+          if (countdownIntervalRef.current !== null) {
+            window.clearInterval(countdownIntervalRef.current);
+            countdownIntervalRef.current = null;
+          }
+          setAutoSubmitCountdown(null);
+          void handleSubmitAnswerRef.current();
+        } else {
+          setAutoSubmitCountdown(remaining);
+        }
+      }, 1000);
+    }, SILENCE_TRIGGER_MS);
+  }, [autoSubmitOnSilence, clearAnswerSilenceTimer]);
+
+  const startRecording = useCallback(async () => {
+    if (isRecording || isStartingRecording || isSpeaking) return;
+    const SpeechRecognition = getSpeechRecognitionConstructor();
+    const shouldRecordAudio = recordAudioLocally || !SpeechRecognition;
+
+    if (!SpeechRecognition && !audioRecordingSupported) {
+      setSessionError(
+        language === "id"
+          ? "Browser ini belum mendukung mikrofon/input suara. Gunakan mode jawaban teks."
+          : "This browser does not support voice recording. Switch to text answers."
+      );
+      setVoiceMode(false);
+      return;
+    }
+
+    discardCurrentRecording();
+    const recordingAttempt = ++recordingAttemptRef.current;
+    setIsStartingRecording(true);
+    setSessionError(null);
+
+    try {
+      discardActiveRecordingRef.current = false;
+      const stream = shouldRecordAudio
+        ? await navigator.mediaDevices.getUserMedia({
+            audio: {
+              echoCancellation: true,
+              noiseSuppression: true,
+              autoGainControl: true,
+            },
+          })
+        : null;
+
+      if (recordingAttempt !== recordingAttemptRef.current) {
+        stream?.getTracks().forEach((track) => track.stop());
+        return;
+      }
+
+      if (stream) {
+        startWaveformMonitor(stream);
+        const preferredMimeType = [
+          "audio/webm;codecs=opus",
+          "audio/webm",
+          "audio/mp4",
+        ].find((mimeType) => MediaRecorder.isTypeSupported(mimeType));
+        const recorder = preferredMimeType
+          ? new MediaRecorder(stream, { mimeType: preferredMimeType })
+          : new MediaRecorder(stream);
+
+        audioStreamRef.current = stream;
+        audioChunksRef.current = [];
+        recordingStartedAtRef.current = Date.now();
+        recorderRef.current = recorder;
+
+        recorderStopPromiseRef.current = new Promise<FinalizedRecording>((resolve) => {
+          recorderStopResolverRef.current = resolve;
+        });
+
+        recorder.ondataavailable = (event) => {
+          if (event.data.size > 0) audioChunksRef.current.push(event.data);
+        };
+        recorder.onstop = () => {
+          const durationMs = recordingStartedAtRef.current
+            ? Date.now() - recordingStartedAtRef.current
+            : 0;
+          recordingStartedAtRef.current = null;
+          audioStreamRef.current?.getTracks().forEach((track) => track.stop());
+          audioStreamRef.current = null;
+          stopWaveformMonitor();
+
+          let finalized: FinalizedRecording = { blob: null, url: null, durationMs: 0 };
+          if (!discardActiveRecordingRef.current && audioChunksRef.current.length) {
+            const blob = new Blob(audioChunksRef.current, {
+              type: recorder.mimeType || "audio/webm",
+            });
+            if (blob.size > 0) {
+              const url = URL.createObjectURL(blob);
+              audioUrlsRef.current.add(url);
+              audioBlobRef.current = blob;
+              recordedDurationMsRef.current = durationMs;
+              setRecordingUrl(url);
+              setRecordedDurationMs(durationMs);
+              setRecordingElapsedSeconds(Math.ceil(durationMs / 1000));
+              setDeliveryMetrics(null);
+              setDeliveryWarning(null);
+              finalized = { blob, url, durationMs };
+            }
+          }
+          audioChunksRef.current = [];
+          if (recorderRef.current === recorder) recorderRef.current = null;
+          if (!discardActiveRecordingRef.current) setIsFinalizingRecording(false);
+          recorderStopResolverRef.current?.(finalized);
+          recorderStopResolverRef.current = null;
+        };
+        recorder.start(250);
+      } else {
+        recordingStartedAtRef.current = Date.now();
+      }
+
+      if (SpeechRecognition) {
+        const recognition = new SpeechRecognition();
+        recognition.lang = language === "id" ? "id-ID" : "en-US";
+        recognition.continuous = true;
+        recognition.interimResults = true;
+
+        recognition.onresult = (event) => {
+          if (recognitionRef.current !== recognition) return;
+          const baseTranscript = speechAnswerRef.current.trim();
+          let finalDelta = "";
+          let interimTranscript = "";
+
+          for (let i = event.resultIndex; i < event.results.length; i += 1) {
+            const result = event.results[i];
+            const text = result?.[0]?.transcript?.trim();
+            if (!text) continue;
+            if (result.isFinal) {
+              finalDelta = finalDelta ? `${finalDelta} ${text}`.trim() : text;
+            } else {
+              interimTranscript = text;
+            }
+          }
+
+          if (finalDelta) {
+            speechAnswerRef.current = baseTranscript
+              ? `${baseTranscript} ${finalDelta}`.trim()
+              : finalDelta;
+          }
+
+          const stableTranscript = speechAnswerRef.current.trim();
+          const preview = interimTranscript
+            ? [stableTranscript, interimTranscript].filter(Boolean).join(" ")
+            : stableTranscript;
+          setUserAnswer(preview);
+
+          scheduleSilenceAutoSubmit();
+        };
+
+        recognition.onerror = (event) => {
+          if (recognitionRef.current !== recognition) return;
+          recognitionRef.current = null;
+          // If MediaRecorder is running, keep recording audio! Gemini can transcribe it as fallback.
+          if (recorderRef.current && recorderRef.current.state !== "inactive") {
+            if (event.error === "not-allowed") {
+              void stopRecordingAndFinalize();
+              setSessionError(
+                language === "id"
+                  ? "Izin mikrofon ditolak. Izinkan mikrofon di browser atau gunakan jawaban teks."
+                  : "Microphone access denied. Allow mic access or switch to text."
+              );
+            }
+            return;
+          }
+          clearAnswerSilenceTimer();
+          setIsRecording(false);
+          if (event.error === "not-allowed") {
+            setSessionError(
+              language === "id"
+                ? "Izin mikrofon ditolak. Izinkan akses mikrofon di browser atau gunakan jawaban teks."
+                : "Microphone access denied. Allow mic access or use text."
+            );
+          }
+        };
+
+        recognition.onend = () => {
+          if (recognitionRef.current === recognition) {
+            recognitionRef.current = null;
+            // If user didn't stop manually and MediaRecorder isn't active, end recording state cleanly
+            if (!recorderRef.current || recorderRef.current.state === "inactive") {
+              clearAnswerSilenceTimer();
+              setIsRecording(false);
+            }
+          }
+        };
+
+        recognitionRef.current = recognition;
+        setUserAnswer(speechAnswerRef.current);
+        recognition.start();
+      }
+
+      setIsStartingRecording(false);
+      setIsRecording(true);
+    } catch (err) {
+      if (recordingAttempt !== recordingAttemptRef.current) return;
+      recognitionRef.current = null;
+      setIsStartingRecording(false);
+      setIsRecording(false);
+      setIsFinalizingRecording(false);
+      discardCurrentRecording();
+      setSessionError(
+        err instanceof Error
+          ? err.message
+          : language === "id"
+            ? "Mikrofon tidak dapat dimulai."
+            : "Could not start the microphone."
+      );
+    }
+  }, [
+    audioRecordingSupported,
+    clearAnswerSilenceTimer,
+    discardCurrentRecording,
+    isRecording,
+    isSpeaking,
+    isStartingRecording,
+    language,
+    recordAudioLocally,
+    scheduleSilenceAutoSubmit,
+    startWaveformMonitor,
+    stopRecordingAndFinalize,
+    stopWaveformMonitor,
+  ]);
+
+  useEffect(() => {
+    startRecordingRef.current = startRecording;
+  }, [startRecording]);
+
+  const handleToggleRecording = async () => {
+    if (isRecording) {
+      await stopRecordingAndFinalize();
+    } else {
+      await startRecording();
+    }
   };
 
-  // Check if target job description was passed from JobsPage
+  const resetSpokenAnswer = () => {
+    discardCurrentRecording();
+    speechAnswerRef.current = "";
+    setUserAnswer("");
+    setSessionError(null);
+  };
+
+  // Speak question when entering interviewing turn
   useEffect(() => {
-    sessionStorage.removeItem("interview_target_job");
-    sessionStorage.removeItem("interview_target_role");
-    sessionStorage.removeItem("interview_target_company");
+    if (step !== "interviewing" || !activeQuestion || !voiceMode) return;
+    if (!speechOutputSupported) return;
+
+    const spokenQuestion = isFollowUp
+      ? activeQuestion.question
+      : language === "id"
+        ? `Pertanyaan ${currentIndex + 1}. ${activeQuestion.question}`
+        : `Question ${currentIndex + 1}. ${activeQuestion.question}`;
+
+    let cancelled = false;
+    let micTimer: number | undefined;
+    const speakTimer = window.setTimeout(() => {
+      if (cancelled) return;
+      speakText(spokenQuestion, () => {
+        if (cancelled) return;
+        micTimer = window.setTimeout(() => {
+          if (!cancelled) void startRecordingRef.current();
+        }, 450);
+      });
+    }, 60);
+
+    return () => {
+      cancelled = true;
+      window.clearTimeout(speakTimer);
+      if (micTimer !== undefined) window.clearTimeout(micTimer);
+    };
+  }, [
+    activeQuestion,
+    currentIndex,
+    isFollowUp,
+    language,
+    speakText,
+    speechOutputSupported,
+    step,
+    voiceMode,
+  ]);
+
+  // Speak interviewer response after evaluation
+  useEffect(() => {
+    if (!currentEvaluation || !voiceMode || !speechOutputSupported) return;
+    const response = currentEvaluation.interviewerResponse?.trim();
+    if (!response) return;
+
+    const timer = window.setTimeout(() => {
+      speakText(response);
+    }, 80);
+    return () => window.clearTimeout(timer);
+  }, [currentEvaluation, speakText, speechOutputSupported, voiceMode]);
+
+  // Recording elapsed seconds timer
+  useEffect(() => {
+    if (!isRecording) return;
+    const timer = window.setInterval(() => {
+      const startedAt = recordingStartedAtRef.current;
+      if (startedAt) {
+        setRecordingElapsedSeconds(Math.floor((Date.now() - startedAt) / 1000));
+      }
+    }, 250);
+    return () => window.clearInterval(timer);
+  }, [isRecording]);
+
+  // Full cleanup on unmount
+  useEffect(() => {
+    const trackedAudioUrls = audioUrlsRef.current;
+    return () => {
+      if (answerSilenceTimerRef.current !== null) {
+        window.clearTimeout(answerSilenceTimerRef.current);
+      }
+      if (countdownIntervalRef.current !== null) {
+        window.clearInterval(countdownIntervalRef.current);
+      }
+      if (speechKeepAliveRef.current !== null) {
+        window.clearInterval(speechKeepAliveRef.current);
+      }
+      if (liveWaveformRafRef.current !== null) {
+        window.cancelAnimationFrame(liveWaveformRafRef.current);
+      }
+      if (liveAudioCtxRef.current) {
+        void liveAudioCtxRef.current.close().catch(() => {});
+      }
+      if (testMicTimeoutRef.current !== null) {
+        window.clearTimeout(testMicTimeoutRef.current);
+      }
+      if (testMicRafRef.current !== null) {
+        window.cancelAnimationFrame(testMicRafRef.current);
+      }
+      if (testMicAudioCtxRef.current) {
+        void testMicAudioCtxRef.current.close().catch(() => {});
+      }
+      testMicStreamRef.current?.getTracks().forEach((track) => track.stop());
+      cameraStreamRef.current?.getTracks().forEach((track) => track.stop());
+      if ("speechSynthesis" in window) {
+        window.speechSynthesis.cancel();
+      }
+      const recognition = recognitionRef.current;
+      recognitionRef.current = null;
+      try {
+        recognition?.stop();
+      } catch {
+        // ignore
+      }
+      discardActiveRecordingRef.current = true;
+      const recorder = recorderRef.current;
+      if (recorder && recorder.state !== "inactive") {
+        try {
+          recorder.stop();
+        } catch {
+          // ignore
+        }
+      }
+      audioStreamRef.current?.getTracks().forEach((track) => track.stop());
+      for (const url of trackedAudioUrls) URL.revokeObjectURL(url);
+      trackedAudioUrls.clear();
+    };
   }, []);
+
+  const handleTestHardware = async () => {
+    if (isTestingHardware) {
+      stopHardwareTest();
+      stopSpeechOutput();
+      return;
+    }
+
+    setSessionError(null);
+    setHardwareStatus(null);
+    unlockSpeechSynthesis();
+
+    if (speechOutputSupported) {
+      speakText(
+        language === "id"
+          ? "Halo, saya pewawancara AI Anda. Suara dan mikrofon siap digunakan."
+          : "Hello, I am your AI interviewer. Your speaker and microphone are ready."
+      );
+    }
+
+    if (!navigator.mediaDevices?.getUserMedia) {
+      setHardwareStatus(
+        "Speaker diuji. Browser belum mendukung pengujian mikrofon langsung."
+      );
+      return;
+    }
+
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      testMicStreamRef.current = stream;
+      setIsTestingHardware(true);
+      setHardwareStatus("Silakan ucapkan sesuatu selama beberapa detik untuk melihat level mikrofon...");
+
+      const browserWindow = window as Window & {
+        webkitAudioContext?: typeof AudioContext;
+      };
+      const AudioCtx = window.AudioContext ?? browserWindow.webkitAudioContext;
+      if (AudioCtx) {
+        const ctx = new AudioCtx();
+        const analyser = ctx.createAnalyser();
+        analyser.fftSize = 64;
+        const source = ctx.createMediaStreamSource(stream);
+        source.connect(analyser);
+        testMicAudioCtxRef.current = ctx;
+        const data = new Uint8Array(analyser.frequencyBinCount);
+        const loop = () => {
+          analyser.getByteFrequencyData(data);
+          const avg = data.reduce((a, b) => a + b, 0) / data.length;
+          setMicTestLevel(Math.min(100, Math.round((avg / 128) * 100)));
+          testMicRafRef.current = window.requestAnimationFrame(loop);
+        };
+        testMicRafRef.current = window.requestAnimationFrame(loop);
+      }
+
+      testMicTimeoutRef.current = window.setTimeout(() => {
+        stopHardwareTest();
+        setHardwareStatus("Suara AI & mikrofon terverifikasi aktif!");
+      }, 6000);
+    } catch {
+      stopHardwareTest();
+      setSessionError(
+        "Izin mikrofon ditolak. Mohon izinkan akses mikrofon di browser agar fitur suara berjalan lancar."
+      );
+    }
+  };
 
   const handleStartSession = async (e?: React.FormEvent) => {
     if (e) e.preventDefault();
+    stopHardwareTest();
+    unlockSpeechSynthesis();
     setLoading(true);
     setSessionError(null);
 
@@ -231,295 +1054,49 @@ export function InterviewPage() {
         setActiveQuestion(generated[0]);
         setIsFollowUp(false);
         setFollowUpDepth(0);
-        setShowQuestionText(false);
-        setShowTranscript(false);
         setCurrentEvaluation(null);
         setUserAnswer("");
-        speechAnswerRef.current = "";
         setEvaluationsHistory([]);
         setStep("interviewing");
       }
-    } catch (err: any) {
-      setSessionError(err instanceof Error ? err.message : "Gagal membuat sesi wawancara. Coba lagi.");
+    } catch (err: unknown) {
+      setSessionError(
+        err instanceof Error
+          ? err.message
+          : "Gagal membuat sesi wawancara. Coba lagi."
+      );
     } finally {
       setLoading(false);
     }
   };
 
-  // Toggle local audio recording and speech-to-text.
-  const toggleSpeechRecognition = async () => {
-    const SpeechRecognition = getSpeechRecognitionConstructor();
-    if (!SpeechRecognition) {
-      setSessionError(
-        language === "id"
-          ? "Browser ini belum mendukung input suara. Aktifkan jawaban teks atau coba Chrome/Edge."
-          : "This browser does not support speech input. Switch to text answers or try Chrome/Edge."
-      );
-      setVoiceMode(false);
-      return;
-    }
-    if (!isRecording && recordAudioLocally && !audioRecordingSupported) {
-      setSessionError(
-        language === "id"
-          ? "Perekaman audio lokal tidak didukung browser ini. Gunakan jawaban teks."
-          : "Local audio recording is not supported by this browser. Use text answers."
-      );
-      return;
-    }
-
-    if (isRecording) {
-      setIsFinalizingTranscript(true);
-      recognitionRef.current?.stop();
-      const recorder = recorderRef.current;
-      if (recorder && recorder.state !== "inactive") {
-        setIsFinalizingRecording(true);
-        recorder.stop();
-      } else {
-        setIsRecording(false);
-      }
-    } else {
-      discardCurrentRecording();
-      const recordingAttempt = ++recordingAttemptRef.current;
-      setIsStartingRecording(true);
-      try {
-        discardActiveRecordingRef.current = false;
-        const stream = recordAudioLocally
-          ? await navigator.mediaDevices.getUserMedia({ audio: true })
-          : null;
-        if (recordingAttempt !== recordingAttemptRef.current) {
-          stream?.getTracks().forEach((track) => track.stop());
-          return;
-        }
-
-        if (stream) {
-          const preferredMimeType = [
-            "audio/webm;codecs=opus",
-            "audio/webm",
-            "audio/mp4",
-          ].find((mimeType) => MediaRecorder.isTypeSupported(mimeType));
-          const recorder = preferredMimeType
-            ? new MediaRecorder(stream, { mimeType: preferredMimeType })
-            : new MediaRecorder(stream);
-          audioStreamRef.current = stream;
-          audioChunksRef.current = [];
-          recordingStartedAtRef.current = Date.now();
-          recorderRef.current = recorder;
-          recorder.ondataavailable = (event) => {
-            if (event.data.size > 0) audioChunksRef.current.push(event.data);
-          };
-          recorder.onstop = () => {
-            const durationMs = recordingStartedAtRef.current
-              ? Date.now() - recordingStartedAtRef.current
-              : 0;
-            recordingStartedAtRef.current = null;
-            audioStreamRef.current?.getTracks().forEach((track) => track.stop());
-            audioStreamRef.current = null;
-            if (!discardActiveRecordingRef.current && audioChunksRef.current.length) {
-              const blob = new Blob(audioChunksRef.current, {
-                type: recorder.mimeType || "audio/webm",
-              });
-              if (blob.size > 0) {
-                const url = URL.createObjectURL(blob);
-                audioUrlsRef.current.add(url);
-                audioBlobRef.current = blob;
-                setRecordingUrl(url);
-                setRecordedDurationMs(durationMs);
-                recordedDurationMsRef.current = durationMs;
-                setRecordingElapsedSeconds(Math.ceil(durationMs / 1000));
-                setDeliveryMetrics(null);
-                setDeliveryWarning(null);
-              }
-            }
-            audioChunksRef.current = [];
-            if (recorderRef.current === recorder) recorderRef.current = null;
-            if (!discardActiveRecordingRef.current) setIsFinalizingRecording(false);
-          };
-          recorder.start(250);
-        }
-
-        const recognition = new SpeechRecognition();
-        recognition.lang = language === "id" ? "id-ID" : "en-US";
-        recognition.continuous = true;
-        recognition.interimResults = true;
-
-        recognition.onresult = (event) => {
-          if (recognitionRef.current !== recognition) return;
-          const baseTranscript = speechAnswerRef.current.trim();
-          let finalDelta = "";
-          let interimTranscript = "";
-
-          for (let i = event.resultIndex; i < event.results.length; i += 1) {
-            const result = event.results[i];
-            const text = result?.[0]?.transcript?.trim();
-            if (!text) continue;
-
-            if (result.isFinal) {
-              finalDelta = finalDelta ? `${finalDelta} ${text}`.trim() : text;
-            } else {
-              interimTranscript = text;
-            }
-          }
-
-          if (finalDelta) {
-            speechAnswerRef.current = baseTranscript
-              ? `${baseTranscript} ${finalDelta}`.trim()
-              : finalDelta;
-          }
-
-          const stableTranscript = speechAnswerRef.current.trim();
-          const preview = interimTranscript
-            ? [stableTranscript, interimTranscript].filter(Boolean).join(" ")
-            : stableTranscript;
-          setUserAnswer(preview);
-        };
-
-        recognition.onerror = (event) => {
-          if (recognitionRef.current !== recognition) return;
-          recognitionRef.current = null;
-          setIsRecording(false);
-          setIsFinalizingTranscript(false);
-          const activeRecorder = recorderRef.current;
-          if (activeRecorder && activeRecorder.state !== "inactive") {
-            setIsFinalizingRecording(true);
-            activeRecorder.stop();
-          }
-          setSessionError(
-            event.error === "not-allowed"
-              ? language === "id"
-                ? "Izin mikrofon ditolak. Izinkan akses mikrofon di browser atau gunakan jawaban teks."
-                : "Microphone access was denied. Allow microphone access or switch to text answers."
-              : language === "id"
-                ? "Input suara terputus. Coba aktifkan mikrofon lagi."
-                : "Speech input stopped unexpectedly. Please try the microphone again."
-          );
-        };
-
-        recognition.onend = () => {
-          if (recognitionRef.current === recognition) {
-            recognitionRef.current = null;
-            setIsRecording(false);
-            setIsFinalizingTranscript(false);
-            const activeRecorder = recorderRef.current;
-            if (activeRecorder && activeRecorder.state !== "inactive") {
-              setIsFinalizingRecording(true);
-              activeRecorder.stop();
-            }
-          }
-        };
-
-        recognitionRef.current = recognition;
-        setUserAnswer(speechAnswerRef.current);
-        recognition.start();
-        setIsStartingRecording(false);
-        setIsRecording(true);
-      } catch (err) {
-        if (recordingAttempt !== recordingAttemptRef.current) return;
-        recognitionRef.current = null;
-        setIsStartingRecording(false);
-        setIsFinalizingTranscript(false);
-        setIsRecording(false);
-        setIsFinalizingRecording(false);
-        discardCurrentRecording();
-        setSessionError(
-          err instanceof Error
-            ? err.message
-            : language === "id"
-              ? "Mikrofon tidak dapat dimulai."
-              : "Could not start the microphone."
-        );
-      }
-    }
-  };
-
-  const resetSpokenAnswer = () => {
-    recognitionRef.current?.stop();
-    recognitionRef.current = null;
-    discardCurrentRecording();
-    speechAnswerRef.current = "";
-    setIsRecording(false);
-    setUserAnswer("");
-    setShowTranscript(false);
-    setSessionError(null);
-  };
-
-  const speakText = useCallback((text: string) => {
-    if (!("speechSynthesis" in window)) return;
-
-    const utterance = new SpeechSynthesisUtterance(text);
-    const locale = language === "id" ? "id-ID" : "en-US";
-    utterance.lang = locale;
-    utterance.rate = 0.96;
-    utterance.pitch = 1;
-    const voices = window.speechSynthesis.getVoices();
-    utterance.voice =
-      voices.find((voice) => voice.lang.toLowerCase() === locale.toLowerCase()) ??
-      voices.find((voice) => voice.lang.toLowerCase().startsWith(language)) ??
-      null;
-    utterance.onstart = () => setIsSpeaking(true);
-    utterance.onend = () => setIsSpeaking(false);
-    utterance.onerror = () => setIsSpeaking(false);
-
-    window.speechSynthesis.cancel();
-    window.speechSynthesis.speak(utterance);
-  }, [language]);
-
-  useEffect(() => {
-    if (step === "interviewing" && activeQuestion && voiceMode && speechOutputSupported) {
-      const opening =
-        language === "id"
-          ? `Baik, kita mulai. ${activeQuestion.question}`
-          : `All right, let's begin. ${activeQuestion.question}`;
-      speakText(opening);
-    }
-  }, [activeQuestion, language, speechOutputSupported, speakText, step, voiceMode]);
-
-  useEffect(() => {
-    if (!currentEvaluation || !voiceMode || !speechOutputSupported) return;
-    const response = currentEvaluation.interviewerResponse?.trim();
-    if (response) speakText(response);
-  }, [currentEvaluation, speakText, speechOutputSupported, voiceMode]);
-
-  useEffect(() => {
-    if (!isRecording) return;
-    const timer = window.setInterval(() => {
-      const startedAt = recordingStartedAtRef.current;
-      if (startedAt) setRecordingElapsedSeconds(Math.floor((Date.now() - startedAt) / 1000));
-    }, 250);
-    return () => window.clearInterval(timer);
-  }, [isRecording]);
-
-  useEffect(
-    () => () => {
-      const recognition = recognitionRef.current;
-      recognitionRef.current = null;
-      recognition?.stop();
-      recordingAttemptRef.current += 1;
-      discardActiveRecordingRef.current = true;
-      audioChunksRef.current = [];
-      const recorder = recorderRef.current;
-      if (recorder && recorder.state !== "inactive") recorder.stop();
-      audioStreamRef.current?.getTracks().forEach((track) => track.stop());
-      for (const url of audioUrlsRef.current) URL.revokeObjectURL(url);
-      audioUrlsRef.current.clear();
-      if ("speechSynthesis" in window) window.speechSynthesis.cancel();
-    },
-    []
-  );
-
-  // Submit Answer for AI Evaluation
   const handleSubmitAnswer = async () => {
-    if (!userAnswer.trim()) {
-      setSessionError(
-        language === "id"
-          ? "Tulis atau rekam jawaban sebelum meminta umpan balik."
-          : "Write or record an answer before requesting feedback."
-      );
-      return;
+    if (evaluating) return;
+
+    let finalized: FinalizedRecording = {
+      blob: audioBlobRef.current,
+      url: recordingUrl,
+      durationMs: recordedDurationMsRef.current,
+    };
+
+    if (isRecording || (recorderRef.current && recorderRef.current.state !== "inactive")) {
+      finalized = await stopRecordingAndFinalize();
+    } else {
+      clearAnswerSilenceTimer();
     }
 
-    if (isRecording && recognitionRef.current) {
-      recognitionRef.current.stop();
-      setIsRecording(false);
+    const answerText = userAnswer.trim() || speechAnswerRef.current.trim();
+    const audioBlob = finalized.blob ?? audioBlobRef.current;
+    const effectiveAudioUrl = finalized.url ?? recordingUrl ?? undefined;
+    const effectiveDurationMs = finalized.durationMs || recordedDurationMsRef.current;
+
+    if (!answerText && !audioBlob) {
+      setSessionError(
+        language === "id"
+          ? "Rekam suara atau tulis jawaban terlebih dahulu sebelum meminta penilaian."
+          : "Record your voice or write an answer before requesting evaluation."
+      );
+      return;
     }
 
     setEvaluating(true);
@@ -527,18 +1104,13 @@ export function InterviewPage() {
     const currentQ = activeQuestion ?? questions[currentIndex];
     if (!currentQ) {
       setEvaluating(false);
-      setSessionError(
-        language === "id"
-          ? "Pertanyaan aktif tidak ditemukan. Coba mulai ulang sesi."
-          : "The active question could not be found. Please restart the session."
-      );
+      setSessionError("Pertanyaan aktif tidak ditemukan. Silakan mulai ulang sesi.");
       return;
     }
 
     try {
       let answerMetrics: AnswerDeliveryMetrics | undefined;
       let answerDeliveryWarning: string | null = null;
-      const audioBlob = audioBlobRef.current;
       if (audioBlob) {
         let longPauses: number | null = null;
         try {
@@ -546,19 +1118,30 @@ export function InterviewPage() {
         } catch {
           answerDeliveryWarning =
             language === "id"
-              ? "Deteksi jeda tidak tersedia di browser ini; metrik lain tetap dihitung secara lokal."
-              : "Pause detection is unavailable in this browser; other metrics are still calculated locally.";
+              ? "Deteksi jeda audio tidak tersedia di browser ini; metrik lain tetap dihitung."
+              : "Audio pause detection is unavailable in this browser; other metrics remain active.";
         }
         answerMetrics = calculateAnswerDeliveryMetrics(
-          userAnswer,
-          recordedDurationMsRef.current,
+          answerText,
+          effectiveDurationMs,
           longPauses
         );
       }
 
+      // If browser Web Speech API yielded empty/short text while audio was recorded, attach audio for Gemini transcription
+      let audioPayload: { data: string; mimeType: string } | undefined;
+      if (audioBlob && answerText.length < 10 && audioBlob.size <= MAX_AUDIO_FALLBACK_BYTES) {
+        const base64 = await blobToBase64(audioBlob);
+        audioPayload = {
+          data: base64,
+          mimeType: audioBlob.type || "audio/webm",
+        };
+      }
+
       const evaluation = await evaluateMockInterviewAnswer({
         question: currentQ.question,
-        answer: userAnswer.trim(),
+        answer: answerText,
+        audioAnswer: audioPayload,
         category: currentQ.category,
         targetSkillOrTopic: currentQ.targetSkillOrTopic,
         role,
@@ -573,6 +1156,18 @@ export function InterviewPage() {
         language,
       });
 
+      const resolvedAnswer = evaluation.transcript?.trim() || answerText || "(Jawaban suara)";
+      if (evaluation.transcript?.trim() && !answerText) {
+        setUserAnswer(evaluation.transcript.trim());
+        if (audioBlob && effectiveDurationMs > 0) {
+          answerMetrics = calculateAnswerDeliveryMetrics(
+            evaluation.transcript.trim(),
+            effectiveDurationMs,
+            answerMetrics?.longPauses ?? null
+          );
+        }
+      }
+
       setCurrentEvaluation(evaluation);
       setDeliveryMetrics(answerMetrics ?? null);
       setDeliveryWarning(answerDeliveryWarning);
@@ -580,24 +1175,33 @@ export function InterviewPage() {
         ...prev,
         {
           question: currentQ,
-          answer: userAnswer.trim(),
+          answer: resolvedAnswer,
           evaluation,
-          audioUrl: recordingUrl ?? undefined,
+          audioUrl: effectiveAudioUrl,
           deliveryMetrics: answerMetrics,
         },
       ]);
-    } catch (err: any) {
-      setSessionError(err instanceof Error ? err.message : "Gagal mengevaluasi jawaban. Coba lagi.");
+    } catch (err: unknown) {
+      setSessionError(
+        err instanceof Error
+          ? err.message
+          : "Gagal mengevaluasi jawaban. Coba lagi."
+      );
     } finally {
       setEvaluating(false);
     }
   };
 
+  useEffect(() => {
+    handleSubmitAnswerRef.current = handleSubmitAnswer;
+  });
+
   const handleContinueInterview = () => {
+    unlockSpeechSynthesis();
     const nextTurn = currentEvaluation?.nextQuestion;
     if (!nextTurn) {
-      if (speechOutputSupported) window.speechSynthesis.cancel();
-      setIsSpeaking(false);
+      stopSpeechOutput();
+      stopCamera();
       setStep("completed");
       return;
     }
@@ -617,81 +1221,384 @@ export function InterviewPage() {
     );
     setUserAnswer("");
     setCurrentEvaluation(null);
-    setShowQuestionText(false);
-    setShowTranscript(false);
   };
 
-  // Calculate session metrics
-  const avgScore = evaluationsHistory.length > 0
-    ? Math.round(evaluationsHistory.reduce((acc, curr) => acc + curr.evaluation.score, 0) / evaluationsHistory.length)
-    : 0;
+  // Aggregated Session Analytics
+  const sessionSummary = useMemo(() => {
+    const count = evaluationsHistory.length;
+    if (count === 0) {
+      return {
+        avgScore: 0,
+        passProbability: 0,
+        readiness: { overall: 0, technical: 0, behavioral: 0, communication: 0, roleFit: 0 },
+        personality: {
+          ownership: 0,
+          collaboration: 0,
+          composure: 0,
+          problemSolvingStyle: "—",
+          communicationStyle: "—",
+          traits: [] as string[],
+          summary: "",
+        },
+        voiceStats: { avgWpm: null as number | null, totalFillers: 0, totalLongPauses: 0, totalSeconds: 0 },
+      };
+    }
+
+    const avgScore = Math.round(
+      evaluationsHistory.reduce((acc, curr) => acc + curr.evaluation.score, 0) / count
+    );
+    const passProbability = Math.round(
+      evaluationsHistory.reduce(
+        (sum, item) => sum + (item.evaluation.hiringEstimate?.probability ?? item.evaluation.score),
+        0
+      ) / count
+    );
+
+    const readinessTotals = evaluationsHistory.reduce(
+      (totals, item) => {
+        const r = item.evaluation.readiness;
+        const starScore = Math.round(
+          (Object.values(item.evaluation.starRubric).filter((v) => v.present).length / 4) * 100
+        );
+        totals.technical += r?.technical ?? item.evaluation.technicalAccuracy.score;
+        totals.behavioral += r?.behavioral ?? starScore;
+        totals.communication += r?.communication ?? item.evaluation.score;
+        totals.roleFit += r?.roleFit ?? item.evaluation.score;
+        totals.overall += r?.overall ?? item.evaluation.score;
+        return totals;
+      },
+      { overall: 0, technical: 0, behavioral: 0, communication: 0, roleFit: 0 }
+    );
+
+    const personalityItems = evaluationsHistory
+      .map((item) => item.evaluation.personalityProfile)
+      .filter((p): p is NonNullable<InterviewEvaluation["personalityProfile"]> => Boolean(p));
+
+    const ownership = personalityItems.length
+      ? Math.round(personalityItems.reduce((s, p) => s + p.ownershipScore, 0) / personalityItems.length)
+      : Math.round(readinessTotals.behavioral / count);
+    const collaboration = personalityItems.length
+      ? Math.round(personalityItems.reduce((s, p) => s + p.collaborationScore, 0) / personalityItems.length)
+      : Math.round(readinessTotals.behavioral / count);
+    const composure = personalityItems.length
+      ? Math.round(personalityItems.reduce((s, p) => s + p.composureScore, 0) / personalityItems.length)
+      : Math.round(readinessTotals.communication / count);
+
+    const lastPersonality = personalityItems[personalityItems.length - 1];
+    const traitSet = new Set<string>();
+    for (const p of personalityItems) {
+      for (const trait of p.observedTraits || []) {
+        if (trait.trim()) traitSet.add(trait.trim());
+      }
+    }
+
+    const deliveryItems = evaluationsHistory
+      .map((item) => item.deliveryMetrics)
+      .filter((m): m is AnswerDeliveryMetrics => Boolean(m));
+    const wpmList = deliveryItems.map((m) => m.wordsPerMinute).filter((v): v is number => v !== null);
+    const avgWpm = wpmList.length
+      ? Math.round(wpmList.reduce((a, b) => a + b, 0) / wpmList.length)
+      : null;
+    const totalFillers = deliveryItems.reduce((s, m) => s + m.fillerWords, 0);
+    const totalLongPauses = deliveryItems.reduce((s, m) => s + (m.longPauses ?? 0), 0);
+    const totalSeconds = Math.round(deliveryItems.reduce((s, m) => s + m.durationSeconds, 0));
+
+    return {
+      avgScore,
+      passProbability,
+      readiness: {
+        overall: Math.round(readinessTotals.overall / count),
+        technical: Math.round(readinessTotals.technical / count),
+        behavioral: Math.round(readinessTotals.behavioral / count),
+        communication: Math.round(readinessTotals.communication / count),
+        roleFit: Math.round(readinessTotals.roleFit / count),
+      },
+      personality: {
+        ownership,
+        collaboration,
+        composure,
+        problemSolvingStyle: lastPersonality?.problemSolvingStyle || "Teramati dari jawaban teknis & kasus",
+        communicationStyle: lastPersonality?.communicationStyle || "Terstruktur",
+        traits: Array.from(traitSet).slice(0, 6),
+        summary:
+          lastPersonality?.personalitySummary ||
+          "Penilaian kepribadian kerja dirangkum dari struktur berpikir, kepemilikan masalah, dan kejelasan komunikasi selama simulasi.",
+      },
+      voiceStats: { avgWpm, totalFillers, totalLongPauses, totalSeconds },
+    };
+  }, [evaluationsHistory]);
+
+  const verdictInfo = useMemo(() => {
+    const p = sessionSummary.passProbability;
+    if (p >= 75) {
+      return {
+        badge: "LOLOS SIMULASI",
+        title: "Siap Maju ke Interview Asli",
+        tone: "bg-emerald-50 border-emerald-200 text-emerald-900",
+        pill: "bg-emerald-600 text-white",
+        desc: "Jawabanmu konsisten relevan dengan role, terstruktur, dan menunjukkan sinyal kompetensi serta kepribadian kerja yang kuat.",
+      };
+    }
+    if (p >= 58) {
+      return {
+        badge: "BERPELUANG LOLOS (BORDERLINE)",
+        title: "Cukup Baik, Tingkatkan Ketajaman Dampak",
+        tone: "bg-amber-50 border-amber-200 text-amber-950",
+        pill: "bg-amber-600 text-white",
+        desc: "Fondasimu sudah terlihat, namun beberapa jawaban masih perlu metrik hasil konkret atau pendalaman teknis sesuai JD.",
+      };
+    }
+    return {
+      badge: "BELUM LOLOS (PERLU LATIHAN)",
+      title: "Perlu Latihan Ulang Sebelum Interview Nyata",
+      tone: "bg-rose-50 border-rose-200 text-rose-950",
+      pill: "bg-rose-600 text-white",
+      desc: "Fokus perbaiki struktur STAR, lengkapi konsep inti yang diminta job description, dan latih penyampaian yang lebih tenang.",
+    };
+  }, [sessionSummary.passProbability]);
+
+  const radarData = useMemo(
+    () => [
+      { metric: "Teknis", score: sessionSummary.readiness.technical },
+      { metric: "Kepribadian", score: sessionSummary.personality.ownership },
+      { metric: "Komunikasi", score: sessionSummary.readiness.communication },
+      { metric: "Kesesuaian JD", score: sessionSummary.readiness.roleFit },
+      { metric: "Ketenangan", score: sessionSummary.personality.composure },
+    ],
+    [sessionSummary]
+  );
+
+  const handleCopyReport = async () => {
+    const lines = [
+      `=== HASIL SIMULASI INTERVIEW AI (satsetCV) ===`,
+      `Posisi: ${role} (${level})${companyName.trim() ? ` @ ${companyName.trim()}` : ""}`,
+      `Status Simulasi: ${verdictInfo.badge} (${sessionSummary.passProbability}% estimasi peluang)`,
+      `Skor Rata-rata: ${sessionSummary.avgScore}/100`,
+      ``,
+      `Kompetensi:`,
+      `- Teknis: ${sessionSummary.readiness.technical}/100`,
+      `- Kepribadian & STAR: ${sessionSummary.readiness.behavioral}/100`,
+      `- Komunikasi: ${sessionSummary.readiness.communication}/100`,
+      `- Kesesuaian Role/JD: ${sessionSummary.readiness.roleFit}/100`,
+      ``,
+      `Profil Kepribadian Kerja:`,
+      `- Problem-Solving: ${sessionSummary.personality.problemSolvingStyle}`,
+      `- Komunikasi: ${sessionSummary.personality.communicationStyle}`,
+      `- Ownership: ${sessionSummary.personality.ownership}/100 | Kolaborasi: ${sessionSummary.personality.collaboration}/100 | Ketenangan: ${sessionSummary.personality.composure}/100`,
+      `- Ringkasan: ${sessionSummary.personality.summary}`,
+      ``,
+      `Ringkasan Per Pertanyaan:`,
+      ...evaluationsHistory.map(
+        (item, i) =>
+          `Q${i + 1} (${item.evaluation.score}/100): ${item.question.question}\n  Saran utama: ${item.evaluation.improvements[0] || "-"}`
+      ),
+    ];
+    try {
+      await navigator.clipboard.writeText(lines.join("\n"));
+      toast.success("Laporan hasil interview disalin ke clipboard!");
+    } catch {
+      toast.error("Gagal menyalin laporan.");
+    }
+  };
 
   return (
     <div className="min-h-screen bg-paper flex flex-col justify-between">
       <Header />
 
       <main className="mx-auto w-full max-w-5xl flex-1 px-4 py-5 sm:px-6 sm:py-8">
-        {/* Breadcrumb & Navigation */}
+        {/* Breadcrumb & Actions */}
         <div className="mb-6 flex flex-wrap items-center justify-between gap-3">
           <div className="flex items-center gap-2 text-xs text-ink-soft">
-            <Link to="/dashboard" className="hover:text-forest">Dashboard</Link>
+            <Link to="/dashboard" className="hover:text-forest">
+              Dashboard
+            </Link>
             <ChevronRight className="h-3.5 w-3.5" />
-            <span className="font-semibold text-ink">Simulasi Wawancara AI</span>
+            <span className="font-semibold text-ink">AI Voice Interview Simulator</span>
           </div>
 
           {step !== "setup" && (
-            <button
-              onClick={() => {
-                if (confirm("Keluar dari sesi wawancara saat ini? Progress akan direset.")) {
-                  recognitionRef.current?.stop();
-                  recognitionRef.current = null;
-                  discardSessionRecordings();
-                  if (speechOutputSupported) window.speechSynthesis.cancel();
-                  setIsRecording(false);
-                  setIsSpeaking(false);
-                  setQuestions([]);
-                  setActiveQuestion(null);
-                  setCurrentEvaluation(null);
-                  setEvaluationsHistory([]);
-                  setUserAnswer("");
-                  setCurrentIndex(0);
-                  setIsFollowUp(false);
-                  setFollowUpDepth(0);
-                  setStep("setup");
-                }
-              }}
-              className="flex items-center gap-1 text-xs font-semibold text-ink-soft hover:text-rose-600"
-            >
-              <RotateCcw className="h-3.5 w-3.5" />
-              <span>Mulai Ulang Sesi</span>
-            </button>
+            <div className="flex items-center gap-3">
+              {step === "interviewing" && (
+                <button
+                  type="button"
+                  onClick={() => void toggleCamera()}
+                  className={`inline-flex items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-semibold transition-colors ${
+                    cameraEnabled
+                      ? "border-forest bg-forest-tint text-forest"
+                      : "border-line bg-paper-raised text-ink-soft hover:border-forest"
+                  }`}
+                >
+                  {cameraEnabled ? (
+                    <Video className="h-3.5 w-3.5" />
+                  ) : (
+                    <VideoOff className="h-3.5 w-3.5" />
+                  )}
+                  <span>{cameraEnabled ? "Kamera Aktif (Lokal)" : "Kamera Preview"}</span>
+                </button>
+              )}
+
+              <button
+                type="button"
+                onClick={() => {
+                  if (confirm("Keluar dari sesi wawancara saat ini? Progress akan direset.")) {
+                    discardSessionRecordings();
+                    stopSpeechOutput();
+                    stopCamera();
+                    setQuestions([]);
+                    setActiveQuestion(null);
+                    setCurrentEvaluation(null);
+                    setEvaluationsHistory([]);
+                    setUserAnswer("");
+                    setCurrentIndex(0);
+                    setIsFollowUp(false);
+                    setFollowUpDepth(0);
+                    setStep("setup");
+                  }
+                }}
+                className="flex items-center gap-1 text-xs font-semibold text-ink-soft hover:text-rose-600"
+              >
+                <RotateCcw className="h-3.5 w-3.5" />
+                <span>Mulai Ulang Sesi</span>
+              </button>
+            </div>
           )}
         </div>
 
         {sessionError && (
-          <div className="mb-5 rounded-lg border border-rust/30 bg-rust-tint px-4 py-3 text-sm text-rust" role="alert">
+          <div
+            className="mb-5 rounded-xl border border-rust/30 bg-rust-tint px-4 py-3 text-sm text-rust"
+            role="alert"
+          >
             {sessionError}
           </div>
         )}
 
         {/* STEP 1: SETUP SCREEN */}
         {step === "setup" && (
-          <div className="rounded-2xl border border-line bg-paper-raised p-8 shadow-sm">
-            <div className="max-w-2xl">
-              <div className="inline-flex items-center gap-2 rounded-full bg-forest-tint px-3 py-1 text-xs font-bold text-forest">
-                <BrainCircuit className="h-3.5 w-3.5" />
-                <span>AI Technical & Behavioral Mock Interview</span>
+          <div className="rounded-2xl border border-line bg-paper-raised p-6 sm:p-8 shadow-sm">
+            <div className="flex flex-col gap-4 md:flex-row md:items-start md:justify-between">
+              <div className="max-w-2xl">
+                <div className="inline-flex items-center gap-2 rounded-full bg-forest-tint px-3 py-1 text-xs font-bold text-forest">
+                  <Radio className="h-3.5 w-3.5" />
+                  <span>AI Voice Interview Studio · Seperti Micro1</span>
+                </div>
+                <h1 className="mt-3 font-serif text-3xl font-bold text-ink">
+                  Simulasi Interview Suara &amp; Evaluasi Kepribadian
+                </h1>
+                <p className="mt-2 text-sm text-ink-soft leading-relaxed">
+                  Masukkan perusahaan dan job description targetmu. AI interviewer akan bertanya
+                  langsung dengan suara, merekam jawabanmu, lalu menilai kelayakan lolos,
+                  kemampuan teknis, komunikasi, dan profil kepribadian kerjamu.
+                </p>
               </div>
-              <h1 className="mt-3 font-serif text-3xl font-bold text-ink">
-                Latihan Wawancara Kerja Berbasis AI
-              </h1>
-              <p className="mt-2 text-sm text-ink-soft leading-relaxed">
-                AI berperan sebagai interviewer: menyusun pertanyaan dari role dan job description, menanggapi jawabanmu, lalu menggali detailnya dengan follow-up kontekstual. Hasilnya bahan latihan, bukan prediksi rekrutmen.
-              </p>
+
+              {/* Pre-flight Mic & Audio Check */}
+              <div className="shrink-0 rounded-xl border border-line bg-paper p-3.5 md:w-72">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-xs font-bold text-ink">Cek Audio &amp; Mikrofon</span>
+                  <button
+                    type="button"
+                    onClick={() => void handleTestHardware()}
+                    className={`inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs font-semibold transition-colors ${
+                      isTestingHardware
+                        ? "bg-rose-600 text-white"
+                        : "bg-forest text-white hover:bg-forest-dark"
+                    }`}
+                  >
+                    {isTestingHardware ? (
+                      <>
+                        <MicOff className="h-3.5 w-3.5" />
+                        <span>Stop Uji</span>
+                      </>
+                    ) : (
+                      <>
+                        <VolumeIcon className="h-3.5 w-3.5" />
+                        <span>Uji Suara &amp; Mic</span>
+                      </>
+                    )}
+                  </button>
+                </div>
+                {isTestingHardware && (
+                  <div className="mt-2.5 space-y-1">
+                    <div className="h-2 w-full overflow-hidden rounded-full bg-line">
+                      <div
+                        className="h-full rounded-full bg-emerald-500 transition-all duration-75"
+                        style={{ width: `${Math.max(8, micTestLevel)}%` }}
+                      />
+                    </div>
+                  </div>
+                )}
+                <p className="mt-2 text-[11px] leading-snug text-ink-soft">
+                  {hardwareStatus ||
+                    "Pastikan speaker aktif dan izin mikrofon diberikan sebelum mulai."}
+                </p>
+              </div>
             </div>
 
-            <form onSubmit={handleStartSession} className="mt-8 grid gap-6 md:grid-cols-2">
+            {/* Quick-fill from Saved Jobs or Applications */}
+            {(savedJobs.length > 0 || savedApps.length > 0) && (
+              <div className="mt-6 rounded-xl border border-forest/15 bg-forest-tint/25 p-3.5">
+                <p className="text-[11px] font-bold uppercase tracking-wider text-forest mb-2">
+                  Isi Cepat dari Lowongan Tersimpan / Tracker Kamu
+                </p>
+                <div className="flex flex-wrap gap-2">
+                  {savedJobs.map((job) => (
+                    <button
+                      key={`saved-${job.id}`}
+                      type="button"
+                      onClick={() => {
+                        setRole(job.title);
+                        setCompanyName(job.company);
+                        setCustomJobDesc(
+                          `Posisi: ${job.title} di ${job.company}\nSkills: ${job.skills.join(", ")}\n\n${job.description}`
+                        );
+                        toast.success(`Diisi dari lowongan ${job.title}`);
+                      }}
+                      className="inline-flex items-center gap-1.5 rounded-lg border border-line bg-paper-raised px-2.5 py-1.5 text-xs font-medium text-ink hover:border-forest hover:text-forest transition-colors"
+                    >
+                      <Briefcase className="h-3 w-3 text-forest" />
+                      <span className="truncate max-w-44">
+                        {job.title} · {job.company}
+                      </span>
+                    </button>
+                  ))}
+                  {savedApps.map((app) => (
+                    <button
+                      key={`app-${app.id}`}
+                      type="button"
+                      onClick={() => {
+                        if (app.position) setRole(app.position);
+                        if (app.company) setCompanyName(app.company);
+                        if (app.jobDescription) setCustomJobDesc(app.jobDescription);
+                        toast.success(`Diisi dari lamaran ${app.company || app.position}`);
+                      }}
+                      className="inline-flex items-center gap-1.5 rounded-lg border border-line bg-paper-raised px-2.5 py-1.5 text-xs font-medium text-ink hover:border-forest hover:text-forest transition-colors"
+                    >
+                      <Building2 className="h-3 w-3 text-forest" />
+                      <span className="truncate max-w-44">
+                        {app.position || "Posisi"} · {app.company || "Perusahaan"}
+                      </span>
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
+
+            <form onSubmit={handleStartSession} className="mt-7 grid gap-6 md:grid-cols-2">
               <div className="space-y-4">
+                <div>
+                  <label className="block text-xs font-bold text-ink mb-1.5 uppercase tracking-wider">
+                    Perusahaan Target
+                  </label>
+                  <input
+                    type="text"
+                    value={companyName}
+                    onChange={(event) => setCompanyName(event.target.value)}
+                    placeholder="Contoh: GoTo, Traveloka, Bank Jago, Micro1, Shopee"
+                    className="w-full rounded-lg border border-line bg-paper px-3.5 py-2.5 text-sm text-ink outline-none focus:border-forest"
+                  />
+                </div>
+
                 <div>
                   <label className="block text-xs font-bold text-ink mb-1.5 uppercase tracking-wider">
                     Posisi / Role Target
@@ -700,54 +1607,43 @@ export function InterviewPage() {
                     type="text"
                     value={role}
                     onChange={(e) => setRole(e.target.value)}
-                    placeholder="Contoh: Senior Frontend Engineer, Backend Go/Node, DevOps"
+                    placeholder="Contoh: Senior Frontend Engineer, Backend Go/Node, Product Manager"
                     className="w-full rounded-lg border border-line bg-paper px-3.5 py-2.5 text-sm text-ink outline-none focus:border-forest"
                     required
                   />
                 </div>
 
-                <div>
-                  <label className="block text-xs font-bold text-ink mb-1.5 uppercase tracking-wider">
-                    Perusahaan Target (Opsional)
-                  </label>
-                  <input
-                    type="text"
-                    value={companyName}
-                    onChange={(event) => setCompanyName(event.target.value)}
-                    placeholder="Nama perusahaan yang kamu lamar"
-                    className="w-full rounded-lg border border-line bg-paper px-3.5 py-2.5 text-sm text-ink outline-none focus:border-forest"
-                  />
-                </div>
+                <div className="grid grid-cols-2 gap-3">
+                  <div>
+                    <label className="block text-xs font-bold text-ink mb-1.5 uppercase tracking-wider">
+                      Seniority Level
+                    </label>
+                    <select
+                      value={level}
+                      onChange={(e) => setLevel(e.target.value)}
+                      className="w-full rounded-lg border border-line bg-paper px-3 py-2.5 text-sm text-ink outline-none focus:border-forest"
+                    >
+                      <option value="Junior">Junior (0 - 2 thn)</option>
+                      <option value="Mid-Level">Mid-Level (2 - 5 thn)</option>
+                      <option value="Senior">Senior (5+ thn)</option>
+                      <option value="Lead / Principal">Lead / Principal</option>
+                    </select>
+                  </div>
 
-                <div>
-                  <label className="block text-xs font-bold text-ink mb-1.5 uppercase tracking-wider">
-                    Seniority Level
-                  </label>
-                  <select
-                    value={level}
-                    onChange={(e) => setLevel(e.target.value)}
-                    className="w-full rounded-lg border border-line bg-paper px-3.5 py-2.5 text-sm text-ink outline-none focus:border-forest"
-                  >
-                    <option value="Junior">Junior (0 - 2 tahun)</option>
-                    <option value="Mid-Level">Mid-Level (2 - 5 tahun)</option>
-                    <option value="Senior">Senior (5+ tahun)</option>
-                    <option value="Lead / Principal">Tech Lead / Principal</option>
-                  </select>
-                </div>
-
-                <div>
-                  <label className="mb-1.5 flex items-center gap-1.5 text-xs font-bold uppercase tracking-wider text-ink">
-                    <Languages className="h-3.5 w-3.5" />
-                    Bahasa Wawancara
-                  </label>
-                  <select
-                    value={language}
-                    onChange={(event) => setLanguage(event.target.value as "id" | "en")}
-                    className="w-full rounded-lg border border-line bg-paper px-3.5 py-2.5 text-sm text-ink outline-none focus:border-forest"
-                  >
-                    <option value="id">Bahasa Indonesia</option>
-                    <option value="en">English</option>
-                  </select>
+                  <div>
+                    <label className="mb-1.5 flex items-center gap-1.5 text-xs font-bold uppercase tracking-wider text-ink">
+                      <Languages className="h-3.5 w-3.5" />
+                      Bahasa
+                    </label>
+                    <select
+                      value={language}
+                      onChange={(event) => setLanguage(event.target.value as "id" | "en")}
+                      className="w-full rounded-lg border border-line bg-paper px-3 py-2.5 text-sm text-ink outline-none focus:border-forest"
+                    >
+                      <option value="id">Bahasa Indonesia</option>
+                      <option value="en">English</option>
+                    </select>
+                  </div>
                 </div>
 
                 <div>
@@ -756,15 +1652,19 @@ export function InterviewPage() {
                   </label>
                   <div className="grid grid-cols-2 gap-2">
                     {[
-                      { id: "mixed", label: "Campuran (Tech + STAR)" },
-                      { id: "technical", label: "Deep Technical & Code" },
-                      { id: "system_design", label: "System Design / Scalability" },
-                      { id: "behavioral", label: "Behavioral (HR / STAR)" },
+                      { id: "mixed", label: "Campuran (Tech + Kepribadian)" },
+                      { id: "technical", label: "Deep Technical & Case" },
+                      { id: "system_design", label: "System Design & Trade-off" },
+                      { id: "behavioral", label: "Behavioral & Kepribadian" },
                     ].map((t) => (
                       <button
                         key={t.id}
                         type="button"
-                        onClick={() => setInterviewType(t.id as any)}
+                        onClick={() =>
+                          setInterviewType(
+                            t.id as "technical" | "behavioral" | "system_design" | "mixed"
+                          )
+                        }
                         className={`rounded-lg border px-3 py-2 text-left text-xs font-medium transition-all ${
                           interviewType === t.id
                             ? "border-forest bg-forest-tint/60 text-forest font-bold shadow-sm"
@@ -776,9 +1676,7 @@ export function InterviewPage() {
                     ))}
                   </div>
                 </div>
-              </div>
 
-              <div className="space-y-4">
                 <div>
                   <label className="block text-xs font-bold text-ink mb-1.5 uppercase tracking-wider">
                     Batas Giliran Interview
@@ -789,7 +1687,7 @@ export function InterviewPage() {
                         key={cnt}
                         type="button"
                         onClick={() => setQuestionCount(cnt)}
-                        className={`flex-1 rounded-lg border py-2.5 text-center text-xs font-bold transition-all ${
+                        className={`flex-1 rounded-lg border py-2 text-center text-xs font-bold transition-all ${
                           questionCount === cnt
                             ? "border-forest bg-forest text-white shadow-sm"
                             : "border-line bg-paper text-ink hover:bg-paper-raised"
@@ -799,74 +1697,83 @@ export function InterviewPage() {
                       </button>
                     ))}
                   </div>
-                  <p className="text-[11px] text-ink-soft">
-                    Jumlah ini batas maksimum termasuk pertanyaan penggalian. AI menentukan tiap giliran berikutnya dan boleh mengakhiri lebih awal.
-                  </p>
+                </div>
+              </div>
+
+              <div className="space-y-4">
+                <div>
+                  <label className="block text-xs font-bold text-ink mb-1.5 uppercase tracking-wider">
+                    Job Description / Persyaratan Lowongan (Disarankan)
+                  </label>
+                  <textarea
+                    rows={6}
+                    value={customJobDesc}
+                    onChange={(e) => setCustomJobDesc(e.target.value)}
+                    placeholder="Tempel job description lengkap di sini agar pertanyaan, follow-up, dan penilaian kecocokan AI spesifik dengan lowongan yang kamu lamar..."
+                    className="w-full rounded-lg border border-line bg-paper p-3 text-xs text-ink outline-none focus:border-forest leading-relaxed"
+                  />
                 </div>
 
-                <label className="flex cursor-pointer items-start gap-3 rounded-xl border border-forest/20 bg-forest-tint/40 p-3">
-                  <input
-                    type="checkbox"
-                    checked={voiceMode}
-                    onChange={(event) => setVoiceMode(event.target.checked)}
-                    className="mt-0.5 h-4 w-4 accent-[var(--color-forest)]"
-                  />
-                  <span>
-                    <span className="block text-sm font-semibold text-ink">
-                      Mode wawancara suara
-                    </span>
-                    <span className="mt-0.5 block text-xs leading-relaxed text-ink-soft">
-                      AI membacakan pertanyaan dan responsnya. Browser mengubah ucapan menjadi teks; hanya transkrip yang dikirim ke AI aplikasi. Pemrosesan suara oleh browser mengikuti kebijakannya. Rekaman lokal opsional di bawah default-nya mati.
-                    </span>
-                  </span>
-                </label>
-                {voiceMode &&
-                  (!speechSupported || !speechOutputSupported) && (
-                  <p className="text-xs text-amber-800">
-                    Dukungan suara bergantung pada browser. Jika input suara tidak tersedia, kamu tetap bisa menjawab dengan teks.
-                  </p>
-                )}
-                {voiceMode && (
-                  <label
-                    className={`flex items-start gap-3 rounded-xl border p-3 ${
-                      audioRecordingSupported
-                        ? "cursor-pointer border-line bg-paper"
-                        : "border-amber-200 bg-amber-50/60"
-                    }`}
-                  >
+                <div className="space-y-2.5 rounded-xl border border-forest/20 bg-forest-tint/30 p-3.5">
+                  <label className="flex cursor-pointer items-start gap-3">
                     <input
                       type="checkbox"
-                      checked={recordAudioLocally}
-                      disabled={!audioRecordingSupported}
-                      onChange={(event) => setRecordAudioLocally(event.target.checked)}
+                      checked={voiceMode}
+                      onChange={(event) => setVoiceMode(event.target.checked)}
                       className="mt-0.5 h-4 w-4 accent-[var(--color-forest)]"
                     />
                     <span>
-                      <span className="block text-xs font-semibold text-ink">
-                        Rekam audio di browser untuk diputar ulang (opsional)
+                      <span className="block text-sm font-semibold text-ink">
+                        Mode Interview Suara Penuh (AI Bicara &amp; Mic Aktif)
                       </span>
                       <span className="mt-0.5 block text-[11px] leading-relaxed text-ink-soft">
-                        Default mati. Jika diaktifkan, audio hanya ada sementara di browser dan tidak dikirim ke AI/server.
-                        {!audioRecordingSupported && " Browser ini belum mendukung rekaman lokal."}
+                        AI membacakan pertanyaan lalu mikrofon otomatis mendengarkan jawabanmu.
                       </span>
                     </span>
                   </label>
-                )}
 
-                <div>
-                  <label className="block text-xs font-bold text-ink mb-1.5 uppercase tracking-wider">
-                    Deskripsi Pekerjaan / Job Requirements (Opsional, Disarankan)
-                  </label>
-                  <textarea
-                    rows={4}
-                    value={customJobDesc}
-                    onChange={(e) => setCustomJobDesc(e.target.value)}
-                    placeholder="Tempel job description lengkap agar pertanyaan dan follow-up AI spesifik ke tanggung jawab, skill, dan kualifikasi..."
-                    className="w-full rounded-lg border border-line bg-paper p-3 text-xs text-ink outline-none focus:border-forest"
-                  />
-                  <p className="mt-1 text-[11px] text-ink-soft">
-                    Untuk konteks perusahaan yang akurat, sertakan detail yang tercantum di lowongan. AI tidak akan mengarang budaya atau produk perusahaan.
-                  </p>
+                  {voiceMode && (
+                    <div className="space-y-2 border-t border-forest/15 pt-2.5 pl-7">
+                      <label
+                        className={`flex items-start gap-2.5 ${
+                          audioRecordingSupported ? "cursor-pointer" : "opacity-60"
+                        }`}
+                      >
+                        <input
+                          type="checkbox"
+                          checked={recordAudioLocally}
+                          disabled={!audioRecordingSupported}
+                          onChange={(event) => setRecordAudioLocally(event.target.checked)}
+                          className="mt-0.5 h-3.5 w-3.5 accent-[var(--color-forest)]"
+                        />
+                        <span className="text-xs text-ink">
+                          <span className="font-semibold">
+                            Rekam suara jawaban &amp; analisis tempo/filler/jeda
+                          </span>
+                          <span className="block text-[11px] text-ink-soft">
+                            Rekaman bisa diputar ulang; hanya dikirim ke AI sebagai cadangan bila transkrip browser kosong.
+                          </span>
+                        </span>
+                      </label>
+
+                      <label className="flex cursor-pointer items-start gap-2.5">
+                        <input
+                          type="checkbox"
+                          checked={autoSubmitOnSilence}
+                          onChange={(event) => setAutoSubmitOnSilence(event.target.checked)}
+                          className="mt-0.5 h-3.5 w-3.5 accent-[var(--color-forest)]"
+                        />
+                        <span className="text-xs text-ink">
+                          <span className="font-semibold">
+                            Auto-kirim hands-free setelah jeda bicara
+                          </span>
+                          <span className="block text-[11px] text-ink-soft">
+                            Jeda 4,5 detik memicu hitungan mundur 3 detik (bisa dibatalkan kapan saja).
+                          </span>
+                        </span>
+                      </label>
+                    </div>
+                  )}
                 </div>
               </div>
 
@@ -874,13 +1781,22 @@ export function InterviewPage() {
                 <div className="flex flex-wrap items-center justify-between gap-3">
                   <div className="flex flex-wrap items-center gap-3 text-xs text-ink-soft">
                     <span className="flex items-center gap-1">
-                      {voiceMode ? <Mic className="h-4 w-4 text-forest" /> : <MessageSquare className="h-4 w-4 text-forest" />}
-                      {voiceMode ? "Interviewer AI suara" : "Interviewer AI teks"}
+                      {voiceMode ? (
+                        <Mic className="h-4 w-4 text-forest" />
+                      ) : (
+                        <MessageSquare className="h-4 w-4 text-forest" />
+                      )}
+                      {voiceMode ? "Interviewer Suara + Rekaman" : "Interviewer Teks"}
+                    </span>
+                    <span>•</span>
+                    <span className="flex items-center gap-1">
+                      <UserCheck className="h-4 w-4 text-forest" />
+                      Skor Lolos &amp; Kepribadian
                     </span>
                     <span>•</span>
                     <span className="flex items-center gap-1">
                       <Sparkles className="h-4 w-4 text-amber" />
-                      Evaluasi STAR
+                      Evaluasi STAR &amp; Teknis
                     </span>
                   </div>
 
@@ -892,311 +1808,438 @@ export function InterviewPage() {
                     {loading ? (
                       <>
                         <div className="h-4 w-4 animate-spin rounded-full border-2 border-white border-r-transparent" />
-                        <span>Menyiapkan Skenario AI...</span>
+                        <span>Menyiapkan Interviewer AI...</span>
                       </>
                     ) : (
                       <>
                         <BrainCircuit className="h-4 w-4" />
-                        <span>Mulai Simulasi Wawancara</span>
+                        <span>Mulai Interview Sekarang</span>
                         <ArrowRight className="h-4 w-4" />
                       </>
                     )}
                   </button>
                 </div>
-                <p className="text-xs text-ink-soft">
-                  AI membuat pertanyaan satu per satu, membaca konteks jawaban sebelumnya, dan memilih untuk menggali atau pindah topik. Setiap jawaban memakai kuota AI.
-                </p>
               </div>
             </form>
           </div>
         )}
 
-        {/* STEP 2: LIVE INTERVIEWING ROOM */}
+        {/* STEP 2: LIVE MICRO1-STYLE INTERVIEW ROOM */}
         {step === "interviewing" && activeQuestion && (
-          <div className="space-y-6">
-            {/* Top Progress & Context */}
-            <div className="rounded-xl border border-line bg-paper-raised p-4 shadow-sm flex items-center justify-between">
+          <div className="space-y-5">
+            {/* Top Progress Bar */}
+            <div className="rounded-xl border border-line bg-paper-raised p-4 shadow-sm flex flex-wrap items-center justify-between gap-3">
               <div className="flex items-center gap-3">
-                <span className="flex h-8 w-8 items-center justify-center rounded-lg bg-forest text-xs font-bold text-white">
-                  {currentIndex + 1}
+                <span className="flex h-9 w-9 items-center justify-center rounded-xl bg-forest text-xs font-bold text-white">
+                  {currentIndex + 1}/{questionCount}
                 </span>
                 <div>
-                  <span className="text-xs font-semibold text-ink">
-                    {isFollowUp
-                      ? `Menggali jawaban · giliran ${currentIndex + 1} dari ${questionCount}`
-                      : `Giliran ${currentIndex + 1} dari ${questionCount}`}
-                  </span>
+                  <div className="flex items-center gap-2">
+                    <span className="text-xs font-bold text-ink">
+                      {isFollowUp
+                        ? `Pendalaman Jawaban · Giliran ${currentIndex + 1}`
+                        : `Pertanyaan ${currentIndex + 1} dari ${questionCount}`}
+                    </span>
+                    <span className="rounded-full bg-forest-tint px-2 py-0.5 text-[10px] font-bold uppercase text-forest">
+                      {activeQuestion.category.replace("_", " ")}
+                    </span>
+                  </div>
                   <p className="text-[11px] text-ink-soft">
-                    Kategori: <span className="font-semibold uppercase text-forest">{activeQuestion.category}</span> • Topik: {activeQuestion.targetSkillOrTopic}
-                  </p>
-                  <p className="text-[11px] text-ink-soft">
-                    Target: {role}{companyName.trim() ? ` • ${companyName.trim()}` : ""}
+                    {role}
+                    {companyName.trim() ? ` · ${companyName.trim()}` : ""} • Topik:{" "}
+                    {activeQuestion.targetSkillOrTopic}
                   </p>
                 </div>
               </div>
 
-              {/* Progress bar */}
-              <div className="hidden sm:flex items-center gap-2">
-                <div className="w-32 h-2 rounded-full bg-paper overflow-hidden border border-line">
-                  <div
-                    className="h-full bg-forest transition-all duration-300"
-                    style={{ width: `${((currentIndex + 1) / questionCount) * 100}%` }}
-                  />
+              <div className="flex items-center gap-3">
+                {voiceMode && speechOutputSupported && (
+                  <div className="flex items-center gap-1 rounded-lg border border-line bg-paper p-0.5 text-[11px] font-semibold">
+                    {[0.9, 1.0, 1.1].map((rate) => (
+                      <button
+                        key={rate}
+                        type="button"
+                        onClick={() => setSpeechRate(rate)}
+                        className={`rounded-md px-2 py-1 transition-colors ${
+                          speechRate === rate
+                            ? "bg-forest text-white"
+                            : "text-ink-soft hover:text-ink"
+                        }`}
+                      >
+                        {rate.toFixed(1)}x
+                      </button>
+                    ))}
+                  </div>
+                )}
+                <div className="hidden sm:flex items-center gap-2">
+                  <div className="w-28 h-2 rounded-full bg-paper overflow-hidden border border-line">
+                    <div
+                      className="h-full bg-forest transition-all duration-300"
+                      style={{ width: `${((currentIndex + 1) / questionCount) * 100}%` }}
+                    />
+                  </div>
+                  <span className="text-[11px] font-bold text-forest">
+                    {Math.round(((currentIndex + 1) / questionCount) * 100)}%
+                  </span>
                 </div>
-                <span className="text-[11px] font-bold text-forest">
-                  {Math.round(((currentIndex + 1) / questionCount) * 100)}%
-                </span>
               </div>
             </div>
 
-            {/* Question Card */}
-            <div className="rounded-2xl border border-line bg-gradient-to-br from-paper-raised to-paper p-6 shadow-sm">
-              <div className="flex items-start justify-between gap-4">
-                <div className="space-y-3 flex-1">
-                  <div className="inline-flex items-center gap-1.5 rounded-full bg-forest-tint px-2.5 py-0.5 text-[11px] font-bold text-forest">
-                    <MessageSquare className="h-3 w-3" />
-                    <span>Pewawancara Bertanya</span>
+            {/* AI Interviewer Studio Card */}
+            <div className="relative overflow-hidden rounded-2xl border border-[#234339] bg-gradient-to-br from-[#132620] via-[#19352c] to-[#17213a] p-6 text-white shadow-lg">
+              <div className="flex flex-col gap-5 sm:flex-row sm:items-start sm:justify-between">
+                <div className="flex items-start gap-4 flex-1">
+                  {/* Animated AI Voice Orb */}
+                  <div className="relative flex h-14 w-14 shrink-0 items-center justify-center">
+                    {isSpeaking && (
+                      <>
+                        <span className="absolute inset-0 animate-ping rounded-full bg-emerald-400/25" />
+                        <span className="absolute -inset-1.5 animate-pulse rounded-full border border-emerald-400/40" />
+                      </>
+                    )}
+                    <div
+                      className={`relative flex h-14 w-14 items-center justify-center rounded-full border transition-all ${
+                        isSpeaking
+                          ? "border-emerald-300 bg-emerald-500/30 shadow-[0_0_24px_rgba(52,211,153,0.45)]"
+                          : "border-white/20 bg-white/10"
+                      }`}
+                    >
+                      <BrainCircuit className="h-6 w-6 text-emerald-200" />
+                    </div>
                   </div>
 
-                  {voiceMode && !showQuestionText ? (
-                    <div className="rounded-xl border border-forest/20 bg-forest-tint/40 p-4">
-                        <p className="flex items-center gap-2 font-medium text-forest" role="status" aria-live="polite">
-                          {isSpeaking && (
-                            <span className="flex h-4 items-center gap-0.5" aria-hidden="true">
-                              <span className="h-2 w-0.5 animate-pulse rounded-full bg-forest" />
-                              <span className="h-4 w-0.5 animate-pulse rounded-full bg-forest [animation-delay:150ms]" />
-                              <span className="h-2.5 w-0.5 animate-pulse rounded-full bg-forest [animation-delay:300ms]" />
-                            </span>
-                          )}
-                          {isSpeaking
-                            ? "Pewawancara sedang berbicara..."
-                            : isFollowUp
-                            ? "Dengarkan pertanyaan lanjutan, lalu jawab dengan suaramu."
-                            : "Dengarkan pertanyaan, lalu jawab dengan suaramu."}
-                      </p>
-                      <button
-                        type="button"
-                        onClick={() => setShowQuestionText(true)}
-                        className="mt-2 inline-flex items-center gap-1.5 text-xs font-semibold text-ink-soft hover:text-forest"
+                  <div className="flex-1 min-w-0 space-y-2.5">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="text-xs font-bold tracking-wide text-emerald-200">
+                        AI Interviewer
+                      </span>
+                      <span
+                        className={`inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 text-[10px] font-bold uppercase tracking-wider ${
+                          isSpeaking
+                            ? "bg-emerald-400/20 text-emerald-200"
+                            : isRecording
+                              ? "bg-rose-500/25 text-rose-200"
+                              : evaluating
+                                ? "bg-amber-400/25 text-amber-200"
+                                : "bg-white/10 text-white/80"
+                        }`}
                       >
-                        <Eye className="h-3.5 w-3.5" />
-                        Tampilkan teks pertanyaan
-                      </button>
+                        <span
+                          className={`h-1.5 w-1.5 rounded-full ${
+                            isSpeaking
+                              ? "bg-emerald-300 animate-pulse"
+                              : isRecording
+                                ? "bg-rose-400 animate-pulse"
+                                : "bg-white/60"
+                          }`}
+                        />
+                        {isSpeaking
+                          ? "Sedang Bertanya (Suara)..."
+                          : isRecording
+                            ? "Mendengarkan Jawabanmu..."
+                            : evaluating
+                              ? "Menganalisis Jawaban..."
+                              : "Menunggu Respons"}
+                      </span>
                     </div>
-                  ) : (
-                    <>
-                      <h2 className="font-serif text-xl font-bold leading-relaxed text-ink">
-                        "{activeQuestion.question}"
-                      </h2>
-                      {activeQuestion.context && (
-                        <div className="rounded-lg border border-line/60 bg-paper p-3 text-xs text-ink-soft">
-                          <span className="mb-0.5 block font-bold text-ink">Konteks</span>
-                          {activeQuestion.context}
-                        </div>
-                      )}
-                      {voiceMode && (
+
+                    {showQuestionText ? (
+                      <>
+                        <h2 className="font-serif text-lg sm:text-xl font-semibold leading-relaxed text-white">
+                          &ldquo;{activeQuestion.question}&rdquo;
+                        </h2>
+                        {activeQuestion.context && (
+                          <p className="rounded-lg border border-white/10 bg-white/5 px-3 py-2 text-xs text-white/80">
+                            <span className="font-semibold text-emerald-200">Konteks: </span>
+                            {activeQuestion.context}
+                          </p>
+                        )}
+                      </>
+                    ) : (
+                      <p className="text-sm text-emerald-100/90 italic">
+                        Mode Audio Fokus aktif — dengarkan pertanyaan dengan suaramu. Klik tombol mata untuk menampilkan teks.
+                      </p>
+                    )}
+
+                    <div className="flex flex-wrap items-center gap-2 pt-1">
+                      {speechOutputSupported && (
                         <button
                           type="button"
-                          onClick={() => setShowQuestionText(false)}
-                          className="inline-flex items-center gap-1.5 text-xs font-semibold text-ink-soft hover:text-forest"
+                          onClick={() => {
+                            if (isSpeaking) {
+                              stopSpeechOutput();
+                            } else {
+                              speakText(activeQuestion.question);
+                            }
+                          }}
+                          className="inline-flex items-center gap-1.5 rounded-full border border-white/20 bg-white/10 px-3 py-1.5 text-xs font-semibold text-white hover:bg-white/20 transition-colors"
                         >
-                          <EyeOff className="h-3.5 w-3.5" />
-                          Sembunyikan teks
+                          {isSpeaking ? (
+                            <>
+                              <VolumeX className="h-3.5 w-3.5" />
+                              <span>Hentikan Suara</span>
+                            </>
+                          ) : (
+                            <>
+                              <VolumeIcon className="h-3.5 w-3.5" />
+                              <span>Putar Ulang Pertanyaan</span>
+                            </>
+                          )}
                         </button>
                       )}
-                    </>
-                  )}
+
+                      <button
+                        type="button"
+                        onClick={() => setShowQuestionText((v) => !v)}
+                        className="inline-flex items-center gap-1.5 rounded-full border border-white/15 bg-white/5 px-3 py-1.5 text-xs font-medium text-white/80 hover:bg-white/15 transition-colors"
+                      >
+                        {showQuestionText ? (
+                          <>
+                            <EyeOff className="h-3.5 w-3.5" />
+                            <span>Sembunyikan Teks</span>
+                          </>
+                        ) : (
+                          <>
+                            <Eye className="h-3.5 w-3.5" />
+                            <span>Tampilkan Teks</span>
+                          </>
+                        )}
+                      </button>
+                    </div>
+                  </div>
                 </div>
 
-                <button
-                  type="button"
-                  disabled={!speechOutputSupported}
-                  onClick={() => {
-                    if (isSpeaking) {
-                      window.speechSynthesis.cancel();
-                      setIsSpeaking(false);
-                    } else {
-                      speakText(activeQuestion.question);
-                    }
-                  }}
-                  className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-full border transition-all disabled:cursor-not-allowed disabled:opacity-40 ${
-                    isSpeaking
-                      ? "border-forest bg-forest text-white"
-                      : "border-line bg-paper-raised text-ink-soft hover:text-ink hover:border-forest"
-                  }`}
-                  title={isSpeaking ? "Hentikan Suara" : "Dengarkan Pertanyaan"}
-                >
-                  {isSpeaking ? <VolumeX className="h-5 w-5" /> : <VolumeIcon className="h-5 w-5" />}
-                </button>
+                {/* Optional local webcam PiP preview */}
+                {cameraEnabled && (
+                  <div className="shrink-0 overflow-hidden rounded-xl border border-white/20 bg-black/40 w-36 h-24 sm:w-40 sm:h-28">
+                    <video
+                      ref={videoPreviewRef}
+                      autoPlay
+                      muted
+                      playsInline
+                      className="h-full w-full object-cover scale-x-[-1]"
+                    />
+                  </div>
+                )}
               </div>
             </div>
 
-            {/* Answer Input Area (Only show if not yet evaluated) */}
+            {/* Answer Recording & Input Console */}
             {!currentEvaluation && (
               <div className="rounded-2xl border border-line bg-paper-raised p-6 shadow-sm space-y-4">
                 <div className="flex flex-wrap items-center justify-between gap-3">
                   <div>
                     <span className="text-xs font-bold uppercase tracking-wider text-ink">
-                      {voiceMode ? "Jawaban lisan" : "Jawaban Anda"}
+                      {voiceMode ? "Studio Jawaban Suara" : "Jawaban Teks"}
                     </span>
-                    {voiceMode && (
-                      <p className="mt-1 text-[11px] text-ink-soft">
-                        {isRecording
-                          ? recordAudioLocally
-                            ? `Mendengarkan dan merekam lokal... ${Math.floor(recordingElapsedSeconds / 60)}:${String(recordingElapsedSeconds % 60).padStart(2, "0")}`
-                            : "Mendengarkan jawabanmu; audio tidak disimpan."
-                          : userAnswer.trim()
-                            ? "Transkrip tersimpan. Kamu bisa lanjut bicara atau rekam ulang."
-                            : "Jawab dengan suaramu seperti sedang berbicara dengan interviewer."}
-                      </p>
-                    )}
+                    <p className="mt-0.5 text-[11px] text-ink-soft">
+                      {voiceMode
+                        ? isRecording
+                          ? "Bicara dengan jelas. Rekaman audio & transkrip berjalan bersamaan."
+                          : "Klik Mulai Bicara jika ingin merekam suara atau tambah jawaban."
+                        : "Ketik jawabanmu dengan struktur STAR (Situation, Task, Action, Result)."}
+                    </p>
                   </div>
 
-                  {speechSupported && voiceMode && (
+                  {voiceMode && (
                     <div className="flex flex-wrap items-center gap-2">
-                      {userAnswer.trim() && !isRecording && (
+                      {(userAnswer.trim() || recordingUrl) && !isRecording && (
                         <button
                           type="button"
                           onClick={resetSpokenAnswer}
-                          className="inline-flex items-center gap-1.5 rounded-full border border-line bg-paper px-3 py-2 text-xs font-semibold text-ink-soft transition-colors hover:border-forest hover:text-forest"
+                          className="inline-flex items-center gap-1.5 rounded-full border border-line bg-paper px-3 py-2 text-xs font-semibold text-ink-soft hover:border-forest hover:text-forest transition-colors"
                         >
                           <RotateCcw className="h-3.5 w-3.5" />
-                          Rekam ulang
+                          <span>Rekam Ulang</span>
                         </button>
                       )}
+
                       <button
                         type="button"
-                        onClick={toggleSpeechRecognition}
+                        onClick={() => void handleToggleRecording()}
                         disabled={
                           isSpeaking ||
                           isStartingRecording ||
                           isFinalizingRecording ||
-                          isFinalizingTranscript
+                          evaluating
                         }
-                        aria-pressed={isRecording}
-                        className={`inline-flex items-center gap-1.5 rounded-full px-4 py-2 text-xs font-semibold transition-all ${
+                        className={`inline-flex items-center gap-2 rounded-full px-5 py-2.5 text-xs font-bold shadow-sm transition-all ${
                           isRecording
-                            ? "bg-rose-600 text-white shadow-sm"
-                            : "bg-forest text-white shadow-sm hover:bg-forest-dark"
+                            ? "bg-rose-600 text-white hover:bg-rose-700"
+                            : "bg-forest text-white hover:bg-forest-dark"
                         } disabled:cursor-not-allowed disabled:opacity-50`}
                       >
-                        {isRecording ? <MicOff className="h-3.5 w-3.5" /> : <Mic className="h-3.5 w-3.5" />}
-                        <span>
-                          {isRecording
-                            ? "Selesai menjawab"
-                            : userAnswer.trim()
-                              ? "Lanjut bicara"
-                              : "Mulai menjawab"}
-                        </span>
+                        {isRecording ? (
+                          <>
+                            <MicOff className="h-4 w-4" />
+                            <span>Stop Rekam ({formatDuration(recordingElapsedSeconds)})</span>
+                          </>
+                        ) : (
+                          <>
+                            <Mic className="h-4 w-4" />
+                            <span>
+                              {userAnswer.trim() || recordingUrl
+                                ? "Rekam Lagi"
+                                : "Mulai Bicara"}
+                            </span>
+                          </>
+                        )}
                       </button>
                     </div>
                   )}
                 </div>
 
-                {voiceMode ? (
-                  <div className="rounded-xl border border-line bg-paper p-4">
-                    <div className="flex items-center justify-between gap-3">
-                      <p className="text-xs font-semibold text-ink-soft" role="status" aria-live="polite">
-                        {isRecording
-                          ? recordAudioLocally
-                            ? `Sedang mendengarkan dan merekam lokal — ${Math.floor(recordingElapsedSeconds / 60)}:${String(recordingElapsedSeconds % 60).padStart(2, "0")}.`
-                            : "Sedang mendengarkan. SatsetCV tidak menyimpan audio; pemrosesan browser mengikuti kebijakannya."
-                          : userAnswer.trim()
-                            ? `${userAnswer.trim().split(/\s+/).filter(Boolean).length} kata tertangkap`
-                            : "Transkrip jawaban akan digunakan untuk evaluasi. Rekaman lokal opsional dan default-nya mati."}
-                      </p>
-                      {isRecording && (
-                        <span className="flex shrink-0 items-center gap-1.5 rounded-full bg-rose-50 px-2.5 py-1 text-[10px] font-bold uppercase tracking-wide text-rose-700">
-                          <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-rose-600" />
-                          {recordAudioLocally ? "REKAM LOKAL" : "MENDENGARKAN"}
-                        </span>
-                      )}
-                    </div>
-                    {userAnswer.trim() && (
-                      <button
-                        type="button"
-                        onClick={() => setShowTranscript((visible) => !visible)}
-                        className="mt-2 text-xs font-semibold text-forest hover:underline"
+                {/* Live Waveform & Status Bar */}
+                {voiceMode && (
+                  <div className="rounded-xl border border-line bg-paper p-4 space-y-3">
+                    <div className="flex flex-wrap items-center justify-between gap-3">
+                      <div className="flex items-center gap-2.5">
+                        {isRecording ? (
+                          <span className="inline-flex items-center gap-1.5 rounded-full bg-rose-100 px-2.5 py-1 text-[10px] font-bold uppercase tracking-wider text-rose-700">
+                            <span className="h-2 w-2 animate-pulse rounded-full bg-rose-600" />
+                            REC · {formatDuration(recordingElapsedSeconds)}
+                          </span>
+                        ) : isFinalizingRecording ? (
+                          <span className="text-xs font-semibold text-forest">
+                            Menyimpan rekaman audio...
+                          </span>
+                        ) : (
+                          <span className="text-xs font-medium text-ink-soft">
+                            {recordingUrl
+                              ? `Audio terekam (${formatDuration(Math.ceil(recordedDurationMs / 1000))})`
+                              : "Siap merekam jawabanmu"}
+                          </span>
+                        )}
+                      </div>
+
+                      {/* Real-time Frequency Waveform */}
+                      <div
+                        className="flex h-8 items-center gap-1"
+                        aria-hidden="true"
                       >
-                        {showTranscript ? "Sembunyikan transkrip" : "Lihat transkrip"}
-                      </button>
-                    )}
-                    {showTranscript && (
-                      <p className="mt-3 min-h-16 whitespace-pre-wrap rounded-lg border border-line bg-paper-raised p-3 text-sm leading-relaxed text-ink">
-                        {userAnswer}
-                      </p>
-                    )}
-                    {recordingUrl && (
-                      <div className="mt-3 rounded-lg border border-line bg-paper-raised p-3">
-                        <p className="mb-2 text-xs font-semibold text-ink">
-                          Rekaman lokal · {Math.floor(recordedDurationMs / 60000)}:
-                          {String(Math.floor(recordedDurationMs / 1000) % 60).padStart(2, "0")}
-                        </p>
-                        <audio controls src={recordingUrl} className="w-full" />
-                        <p className="mt-2 text-[11px] text-ink-soft">
-                          Audio hanya tersimpan sementara di browser dan tidak dikirim ke AI.
-                        </p>
+                        {waveformBars.map((height, idx) => (
+                          <span
+                            key={idx}
+                            className={`w-1 rounded-full transition-all duration-75 ${
+                              isRecording ? "bg-forest" : "bg-line"
+                            }`}
+                            style={{ height: `${isRecording ? height : 18}%` }}
+                          />
+                        ))}
+                      </div>
+                    </div>
+
+                    {/* Auto-submit countdown notice */}
+                    {autoSubmitCountdown !== null && (
+                      <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-amber-300 bg-amber-50 px-3 py-2 text-xs text-amber-950">
+                        <span className="font-semibold">
+                          Jeda bicara terdeteksi — mengirim otomatis dalam {autoSubmitCountdown} detik...
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            clearAnswerSilenceTimer();
+                            toast("Auto-kirim dibatalkan. Lanjutkan bicara atau klik Kirim Jawaban.");
+                          }}
+                          className="rounded-md bg-white px-2.5 py-1 text-[11px] font-bold text-amber-900 border border-amber-300 hover:bg-amber-100"
+                        >
+                          Batalkan
+                        </button>
                       </div>
                     )}
-                    {!speechSupported && (
-                      <p className="mt-2 text-xs text-rust">
-                        Browser belum mendukung mikrofon. Pilih jawaban teks pada pengaturan sesi.
-                      </p>
+
+                    {/* Editable Transcript Box */}
+                    <div>
+                      <div className="mb-1 flex items-center justify-between text-[11px] text-ink-soft">
+                        <span>
+                          Transkrip Langsung {!isRecording && "(bisa diedit sebelum dinilai)"}
+                        </span>
+                        <span>
+                          {userAnswer.trim().split(/\s+/).filter(Boolean).length} kata
+                        </span>
+                      </div>
+                      <textarea
+                        rows={4}
+                        value={userAnswer}
+                        onChange={(e) => {
+                          speechAnswerRef.current = e.target.value;
+                          setUserAnswer(e.target.value);
+                          clearAnswerSilenceTimer();
+                        }}
+                        placeholder={
+                          speechSupported
+                            ? "Suaramu akan muncul otomatis di sini saat berbicara (atau ketik untuk melengkapi)..."
+                            : "Browser ini tidak mendukung transkrip otomatis; bicaralah dan rekaman audio tetap dikirim ke AI untuk ditranskrip & dinilai, atau ketik di sini."
+                        }
+                        className="w-full rounded-lg border border-line bg-paper-raised p-3 text-sm text-ink outline-none focus:border-forest leading-relaxed"
+                      />
+                    </div>
+
+                    {/* Local audio playback before submitting */}
+                    {recordingUrl && !isRecording && (
+                      <div className="rounded-lg border border-line bg-paper-raised p-3">
+                        <p className="mb-1.5 text-xs font-semibold text-ink">
+                          Putar Ulang Rekaman Jawabanmu
+                        </p>
+                        <audio controls src={recordingUrl} className="w-full h-9" />
+                      </div>
                     )}
                   </div>
-                ) : (
+                )}
+
+                {!voiceMode && (
                   <div className="relative">
                     <textarea
                       rows={6}
                       value={userAnswer}
                       onChange={(e) => setUserAnswer(e.target.value)}
-                      placeholder="Uraikan jawaban Anda secara terstruktur. Gunakan metode STAR (Situation, Task, Action, Result) dan sebutkan teknologi/tools yang Anda kuasai..."
+                      placeholder="Uraikan jawaban Anda secara terstruktur. Gunakan metode STAR (Situation, Task, Action, Result) dan sebutkan teknologi/metrik yang relevan..."
                       className="w-full rounded-xl border border-line bg-paper p-4 text-sm text-ink outline-none focus:border-forest transition-colors leading-relaxed"
                     />
                     <div className="mt-1 flex items-center justify-between text-[11px] text-ink-soft">
                       <span>{userAnswer.trim().split(/\s+/).filter(Boolean).length} kata</span>
-                      <span>Tips: Minimal 40-70 kata untuk evaluasi mendalam</span>
+                      <span>Tips: Minimal 40-70 kata agar evaluasi AI tajam</span>
                     </div>
                   </div>
                 )}
 
-                {voiceMode && !isRecording && (
+                <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
                   <button
                     type="button"
                     onClick={() => {
-                      if (speechOutputSupported) window.speechSynthesis.cancel();
-                      setIsSpeaking(false);
-                      setVoiceMode(false);
+                      if (voiceMode) {
+                        discardCurrentRecording();
+                        stopSpeechOutput();
+                        setVoiceMode(false);
+                      } else {
+                        setVoiceMode(true);
+                      }
                     }}
                     className="text-xs font-medium text-ink-soft underline underline-offset-2 hover:text-forest"
                   >
-                    Ganti ke jawaban teks
+                    {voiceMode ? "Ganti ke mode teks saja" : "Aktifkan mode wawancara suara"}
                   </button>
-                )}
 
-                <div className="flex items-center justify-end gap-3 pt-2">
                   <button
                     type="button"
-                    onClick={handleSubmitAnswer}
+                    onClick={() => void handleSubmitAnswer()}
                     disabled={
                       evaluating ||
-                      isRecording ||
                       isStartingRecording ||
                       isFinalizingRecording ||
-                      isFinalizingTranscript ||
-                      !userAnswer.trim()
+                      (!userAnswer.trim() && !isRecording && !recordingUrl)
                     }
                     className="flex items-center gap-2 rounded-xl bg-forest px-6 py-2.5 text-xs font-bold text-white shadow-sm transition-all hover:bg-forest-dark hover:shadow disabled:opacity-50 cursor-pointer"
                   >
                     {evaluating ? (
                       <>
                         <div className="h-3.5 w-3.5 animate-spin rounded-full border-2 border-white border-r-transparent" />
-                        <span>AI Sedang Menganalisis Jawaban...</span>
+                        <span>AI Sedang Menilai Jawaban...</span>
                       </>
                     ) : (
                       <>
                         <Sparkles className="h-4 w-4" />
-                        <span>Kirim & Nilai Jawaban</span>
+                        <span>{isRecording ? "Selesai & Nilai Jawaban" : "Kirim & Nilai Jawaban"}</span>
                       </>
                     )}
                   </button>
@@ -1208,81 +2251,58 @@ export function InterviewPage() {
             {currentEvaluation && (
               <div className="rounded-2xl border-2 border-forest/30 bg-paper-raised p-6 shadow-md space-y-6">
                 <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 border-b border-line pb-4">
-                  <div className="flex items-center gap-3">
-                    <div className="flex h-12 w-12 items-center justify-center rounded-xl bg-forest text-white font-serif text-xl font-bold shadow-sm">
+                  <div className="flex items-start gap-3.5">
+                    <div className="flex h-12 w-12 shrink-0 items-center justify-center rounded-xl bg-forest text-white font-serif text-xl font-bold shadow-sm">
                       {currentEvaluation.score}
                     </div>
                     <div>
-                      <div className="flex items-center gap-2">
+                      <div className="flex flex-wrap items-center gap-2">
                         <h3 className="font-serif text-lg font-bold text-ink">
                           Evaluasi Jawaban AI
                         </h3>
-                        <span className={`rounded-full px-2 py-0.5 text-[10px] font-bold ${
-                          currentEvaluation.score >= 80 ? "bg-emerald-100 text-emerald-800" :
-                          currentEvaluation.score >= 60 ? "bg-amber-100 text-amber-800" : "bg-rose-100 text-rose-800"
-                        }`}>
-                          {currentEvaluation.score >= 80 ? "Sangat Kuat" : currentEvaluation.score >= 60 ? "Cukup Baik" : "Perlu Peningkatan"}
+                        <span
+                          className={`rounded-full px-2.5 py-0.5 text-[10px] font-bold ${
+                            currentEvaluation.score >= 80
+                              ? "bg-emerald-100 text-emerald-800"
+                              : currentEvaluation.score >= 60
+                                ? "bg-amber-100 text-amber-800"
+                                : "bg-rose-100 text-rose-800"
+                          }`}
+                        >
+                          {currentEvaluation.score >= 80
+                            ? "Sangat Kuat"
+                            : currentEvaluation.score >= 60
+                              ? "Cukup Baik"
+                              : "Perlu Peningkatan"}
                         </span>
                       </div>
                       <p className="text-xs text-ink-soft">
-                        Umpan balik AI adalah panduan latihan, bukan penilaian dari perusahaan.
+                        Skor jawaban &amp; penyampaian untuk giliran ini.
                       </p>
-                      {recordingUrl && (
-                        <div className="mt-3 max-w-md rounded-lg border border-line bg-paper p-3">
-                          <p className="mb-2 text-xs font-semibold text-ink">
-                            Putar ulang rekaman jawaban · {Math.floor(recordedDurationMs / 60000)}:
-                            {String(Math.floor(recordedDurationMs / 1000) % 60).padStart(2, "0")}
-                          </p>
-                          <audio controls src={recordingUrl} className="w-full" />
-                        </div>
-                      )}
-                      {deliveryMetrics && (
-                        <div className="mt-3 rounded-lg border border-line bg-paper p-3 text-xs text-ink-soft">
-                          <p className="font-semibold text-ink">Indikator penyampaian (perkiraan)</p>
-                          <div className="mt-2 flex flex-wrap gap-x-4 gap-y-1">
-                            <span>Durasi: {deliveryMetrics.durationSeconds} dtk</span>
-                            <span>
-                              Tempo: {deliveryMetrics.wordsPerMinute ?? "—"} kata/menit
-                            </span>
-                            <span>Kata pengisi terdeteksi: {deliveryMetrics.fillerWords}</span>
-                            <span>
-                              Jeda &gt;0,6 dtk: {deliveryMetrics.longPauses ?? "tidak tersedia"}
-                            </span>
-                          </div>
-                          <p className="mt-2 text-[11px]">
-                            Dihitung di browser dari transkrip dan audio. Deteksi jeda dapat keliru akibat noise; aksen dan emosi tidak dinilai.
-                          </p>
-                          {deliveryWarning && (
-                            <p className="mt-1 text-[11px] text-amber-800">{deliveryWarning}</p>
-                          )}
-                        </div>
-                      )}
                     </div>
                   </div>
 
-                  <div className="flex flex-wrap items-center gap-2">
-                    <button
-                      type="button"
-                      onClick={handleContinueInterview}
-                      className="flex items-center gap-2 rounded-xl bg-forest px-5 py-2.5 text-xs font-bold text-white shadow-sm transition-all hover:bg-forest-dark"
-                    >
-                      <span>
-                        {currentEvaluation.nextQuestion
-                          ? currentEvaluation.nextTurnType === "probe"
-                            ? "Lanjut jawab interviewer"
-                            : "Lanjut ke topik berikutnya"
-                          : "Lihat Hasil Akhir"}
-                      </span>
-                      <ArrowRight className="h-4 w-4" />
-                    </button>
-                  </div>
+                  <button
+                    type="button"
+                    onClick={handleContinueInterview}
+                    className="flex items-center justify-center gap-2 rounded-xl bg-forest px-5 py-2.5 text-xs font-bold text-white shadow-sm transition-all hover:bg-forest-dark cursor-pointer"
+                  >
+                    <span>
+                      {currentEvaluation.nextQuestion
+                        ? currentEvaluation.nextTurnType === "probe"
+                          ? "Lanjut Jawab Pendalaman"
+                          : "Lanjut Pertanyaan Berikutnya"
+                        : "Lihat Hasil Akhir & Kelulusan"}
+                    </span>
+                    <ArrowRight className="h-4 w-4" />
+                  </button>
                 </div>
 
                 {currentEvaluation.interviewerResponse && (
                   <div className="flex items-start justify-between gap-3 rounded-xl border border-forest/20 bg-forest-tint/40 p-4">
                     <div>
                       <p className="text-[11px] font-bold uppercase tracking-wide text-forest">
-                        Respons pewawancara
+                        Tanggapan Pewawancara AI
                       </p>
                       <p className="mt-1 text-sm leading-relaxed text-ink">
                         {currentEvaluation.interviewerResponse}
@@ -1291,18 +2311,69 @@ export function InterviewPage() {
                     {speechOutputSupported && (
                       <button
                         type="button"
-                        onClick={() => {
-                          const spokenText = [
-                            currentEvaluation.interviewerResponse,
-                          ].filter(Boolean).join(" ");
-                          speakText(spokenText);
-                        }}
+                        onClick={() => speakText(currentEvaluation.interviewerResponse || "")}
                         aria-label="Dengarkan respons pewawancara"
                         className="rounded-full p-2 text-forest hover:bg-white"
                       >
                         <VolumeIcon className="h-4 w-4" />
                       </button>
                     )}
+                  </div>
+                )}
+
+                {/* Audio playback + Voice delivery metrics */}
+                {(recordingUrl || deliveryMetrics) && (
+                  <div className="grid gap-4 md:grid-cols-2">
+                    {recordingUrl && (
+                      <div className="rounded-xl border border-line bg-paper p-3.5">
+                        <p className="mb-2 text-xs font-semibold text-ink">
+                          Rekaman Jawabanmu · {formatDuration(Math.ceil(recordedDurationMs / 1000))}
+                        </p>
+                        <audio controls src={recordingUrl} className="w-full h-9" />
+                      </div>
+                    )}
+                    {deliveryMetrics && (
+                      <div className="rounded-xl border border-line bg-paper p-3.5 text-xs text-ink-soft">
+                        <p className="font-bold text-ink flex items-center gap-1.5">
+                          <Activity className="h-3.5 w-3.5 text-forest" />
+                          Analisis Penyampaian Suara
+                        </p>
+                        <div className="mt-2 grid grid-cols-2 gap-2">
+                          <span>Durasi: <b>{deliveryMetrics.durationSeconds} dtk</b></span>
+                          <span>Tempo: <b>{deliveryMetrics.wordsPerMinute ?? "—"} kata/mnt</b></span>
+                          <span>Kata pengisi: <b>{deliveryMetrics.fillerWords}</b></span>
+                          <span>Jeda &gt;0,6 dtk: <b>{deliveryMetrics.longPauses ?? "—"}</b></span>
+                        </div>
+                        {deliveryWarning && (
+                          <p className="mt-1.5 text-[11px] text-amber-800">{deliveryWarning}</p>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                {/* Personality snapshot for this turn */}
+                {currentEvaluation.personalityProfile && (
+                  <div className="rounded-xl border border-line bg-paper p-4">
+                    <div className="flex flex-wrap items-center justify-between gap-2 mb-2">
+                      <span className="text-xs font-bold uppercase tracking-wider text-ink flex items-center gap-1.5">
+                        <UserCheck className="h-3.5 w-3.5 text-forest" />
+                        Sinyal Kepribadian &amp; Gaya Kerja Teramati
+                      </span>
+                      <div className="flex flex-wrap gap-1.5">
+                        {currentEvaluation.personalityProfile.observedTraits.map((trait, i) => (
+                          <span
+                            key={i}
+                            className="rounded-full bg-forest-tint px-2.5 py-0.5 text-[11px] font-semibold text-forest"
+                          >
+                            {trait}
+                          </span>
+                        ))}
+                      </div>
+                    </div>
+                    <p className="text-xs leading-relaxed text-ink-soft">
+                      {currentEvaluation.personalityProfile.personalitySummary}
+                    </p>
                   </div>
                 )}
 
@@ -1342,7 +2413,7 @@ export function InterviewPage() {
                   </div>
                 </div>
 
-                {/* Technical Keywords & Accuracy */}
+                {/* Keywords */}
                 <div className="grid md:grid-cols-2 gap-4">
                   <div className="rounded-xl border border-line bg-paper p-4">
                     <span className="text-xs font-bold text-ink flex items-center gap-1.5 mb-2">
@@ -1352,12 +2423,17 @@ export function InterviewPage() {
                     <div className="flex flex-wrap gap-1.5">
                       {currentEvaluation.matchedKeywords.length > 0 ? (
                         currentEvaluation.matchedKeywords.map((kw, i) => (
-                          <span key={i} className="rounded bg-emerald-100/80 px-2 py-0.5 text-[11px] font-semibold text-emerald-800">
+                          <span
+                            key={i}
+                            className="rounded bg-emerald-100/80 px-2 py-0.5 text-[11px] font-semibold text-emerald-800"
+                          >
                             {kw}
                           </span>
                         ))
                       ) : (
-                        <span className="text-xs text-ink-soft italic">Belum ada keyword teknis spesifik</span>
+                        <span className="text-xs text-ink-soft italic">
+                          Belum ada keyword teknis spesifik
+                        </span>
                       )}
                     </div>
                   </div>
@@ -1365,17 +2441,22 @@ export function InterviewPage() {
                   <div className="rounded-xl border border-line bg-paper p-4">
                     <span className="text-xs font-bold text-ink flex items-center gap-1.5 mb-2">
                       <AlertTriangle className="h-3.5 w-3.5 text-amber-600" />
-                      Keywords yang Terlewat (Perlu Ditambahkan):
+                      Keywords yang Terlewat:
                     </span>
                     <div className="flex flex-wrap gap-1.5">
                       {currentEvaluation.missingKeywords.length > 0 ? (
                         currentEvaluation.missingKeywords.map((kw, i) => (
-                          <span key={i} className="rounded bg-amber-100/80 px-2 py-0.5 text-[11px] font-semibold text-amber-800">
+                          <span
+                            key={i}
+                            className="rounded bg-amber-100/80 px-2 py-0.5 text-[11px] font-semibold text-amber-800"
+                          >
                             {kw}
                           </span>
                         ))
                       ) : (
-                        <span className="text-xs text-emerald-700 font-semibold">Lengkap! Tidak ada keyword krusial yang terlewat.</span>
+                        <span className="text-xs text-emerald-700 font-semibold">
+                          Lengkap! Tidak ada keyword krusial yang terlewat.
+                        </span>
                       )}
                     </div>
                   </div>
@@ -1412,115 +2493,266 @@ export function InterviewPage() {
                   </div>
                 </div>
 
-                {/* Ideal Model Answer */}
+                {/* Ideal Reference Answer */}
                 <div className="rounded-xl border border-forest/20 bg-forest-tint/30 p-4">
                   <div className="flex items-center gap-1.5 text-xs font-bold text-forest mb-1.5">
                     <Award className="h-4 w-4" />
                     <span>Contoh Jawaban Referensi:</span>
                   </div>
                   <p className="text-xs text-ink leading-relaxed italic">
-                    "{currentEvaluation.idealAnswer}"
+                    &ldquo;{currentEvaluation.idealAnswer}&rdquo;
                   </p>
                 </div>
-
-                {currentEvaluation.nextQuestion && (
-                  <div className="rounded-lg bg-paper p-3 text-xs text-ink border border-line">
-                    <span className="font-bold text-ink block mb-0.5">
-                      {currentEvaluation.nextTurnType === "probe"
-                        ? "Interviewer memilih menggali jawabanmu:"
-                        : "Interviewer akan beralih ke topik lain:"}
-                    </span>
-                    <p className="text-ink-soft">{currentEvaluation.nextQuestion.question}</p>
-                  </div>
-                )}
               </div>
             )}
           </div>
         )}
 
-        {/* STEP 3: FINAL SESSION SCORECARD */}
+        {/* STEP 3: FINAL SESSION SCORECARD & PERSONALITY REPORT */}
         {step === "completed" && (
-          <div className="rounded-2xl border border-line bg-paper-raised p-8 shadow-sm space-y-8">
-            <div className="text-center max-w-lg mx-auto">
-              <div className="mx-auto flex h-16 w-16 items-center justify-center rounded-2xl bg-forest text-white shadow-md mb-4">
-                <Award className="h-8 w-8" />
+          <div className="rounded-2xl border border-line bg-paper-raised p-6 sm:p-8 shadow-sm space-y-8">
+            {/* Pass / Fail Hero Verdict */}
+            <div className={`rounded-2xl border p-6 ${verdictInfo.tone}`}>
+              <div className="flex flex-col gap-5 md:flex-row md:items-center md:justify-between">
+                <div className="space-y-2 max-w-2xl">
+                  <span className={`inline-flex items-center gap-1.5 rounded-full px-3 py-1 text-[11px] font-bold tracking-wider uppercase ${verdictInfo.pill}`}>
+                    <ShieldCheck className="h-3.5 w-3.5" />
+                    {verdictInfo.badge}
+                  </span>
+                  <h2 className="font-serif text-2xl sm:text-3xl font-bold text-ink">
+                    {verdictInfo.title}
+                  </h2>
+                  <p className="text-xs sm:text-sm leading-relaxed text-ink-soft">
+                    {verdictInfo.desc}
+                  </p>
+                  <p className="text-xs text-ink-soft">
+                    Target: <b>{role} ({level})</b>
+                    {companyName.trim() ? <> di <b>{companyName.trim()}</b></> : ""} •{" "}
+                    {evaluationsHistory.length} giliran dijawab.
+                  </p>
+                </div>
+
+                <div className="flex shrink-0 items-center gap-5 rounded-xl border border-black/10 bg-white/85 px-6 py-4">
+                  <div className="text-center">
+                    <span className="block text-[10px] font-bold uppercase tracking-wider text-ink-soft">
+                      Peluang Lolos
+                    </span>
+                    <span className="font-serif text-4xl font-bold text-forest">
+                      {sessionSummary.passProbability}%
+                    </span>
+                  </div>
+                  <div className="h-10 w-px bg-line" />
+                  <div className="text-center">
+                    <span className="block text-[10px] font-bold uppercase tracking-wider text-ink-soft">
+                      Skor Total
+                    </span>
+                    <span className="font-serif text-3xl font-bold text-ink">
+                      {sessionSummary.avgScore}
+                    </span>
+                  </div>
+                </div>
               </div>
-              <h2 className="font-serif text-3xl font-bold text-ink">
-                Simulasi Wawancara Selesai!
-              </h2>
-              <p className="mt-2 text-xs text-ink-soft">
-                Berikut ringkasan latihan dan masukan AI untuk posisi <b>{role} ({level})</b>
-                {companyName.trim() ? <> di <b>{companyName.trim()}</b></> : ""}. Ringkasan ini bukan prediksi hasil seleksi.
+              <p className="mt-3 text-[11px] text-ink-soft">
+                Catatan: Skor dan peluang lolos adalah hasil simulasi AI berdasarkan jawabanmu dalam sesi ini, bukan keputusan rekrutmen resmi perusahaan.
               </p>
             </div>
 
-            {/* Score Stats Grid */}
-            <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
-              <div className="rounded-xl border border-line bg-paper p-5 text-center">
-                <span className="text-xs font-medium text-ink-soft">Skor Latihan Rata-Rata</span>
-                <p className="mt-2 font-serif text-4xl font-bold text-forest">
-                  {avgScore} <span className="text-sm font-normal text-ink-soft">/ 100</span>
-                </p>
-                <span className="mt-1 block text-[11px] text-ink-soft">
-                  Indikator latihan, bukan proyeksi kesiapan kerja
-                </span>
+            {/* Radar Chart + Core Competency Bars */}
+            <div className="grid gap-6 lg:grid-cols-2">
+              <div className="rounded-xl border border-line bg-paper p-5">
+                <h3 className="text-xs font-bold uppercase tracking-wider text-ink mb-2">
+                  Peta Kompetensi &amp; Kepribadian
+                </h3>
+                <div className="h-64 w-full">
+                  <ResponsiveContainer width="100%" height="100%">
+                    <RadarChart data={radarData}>
+                      <PolarGrid stroke="#e1e0d8" />
+                      <PolarAngleAxis
+                        dataKey="metric"
+                        tick={{ fill: "#3c4863", fontSize: 11, fontWeight: 600 }}
+                      />
+                      <PolarRadiusAxis domain={[0, 100]} tick={false} axisLine={false} />
+                      <Radar
+                        name="Skor"
+                        dataKey="score"
+                        stroke="#2f5d4f"
+                        fill="#2f5d4f"
+                        fillOpacity={0.28}
+                      />
+                    </RadarChart>
+                  </ResponsiveContainer>
+                </div>
               </div>
 
-              <div className="rounded-xl border border-line bg-paper p-5 text-center">
-                <span className="text-xs font-medium text-ink-soft">Pertanyaan Diselesaikan</span>
-                <p className="mt-2 font-serif text-4xl font-bold text-ink">
-                  {evaluationsHistory.length}
-                </p>
-                <span className="mt-1 block text-[11px] text-ink-soft">
-                  Dalam sesi latihan ini
-                </span>
+              <div className="rounded-xl border border-line bg-paper p-5 flex flex-col justify-between">
+                <div>
+                  <span className="text-xs font-bold uppercase tracking-wider text-ink">
+                    Rincian Skor Kelayakan
+                  </span>
+                  <div className="mt-4 space-y-3.5">
+                    {[
+                      ["Kemampuan Teknis", sessionSummary.readiness.technical],
+                      ["Kepribadian & STAR", sessionSummary.readiness.behavioral],
+                      ["Kejelasan Komunikasi", sessionSummary.readiness.communication],
+                      ["Kesesuaian Role / JD", sessionSummary.readiness.roleFit],
+                    ].map(([label, score]) => (
+                      <div key={String(label)}>
+                        <div className="mb-1 flex justify-between text-xs font-semibold text-ink-soft">
+                          <span>{label}</span>
+                          <span className="text-ink">{score}/100</span>
+                        </div>
+                        <div className="h-2.5 overflow-hidden rounded-full bg-paper-raised border border-line/60">
+                          <div
+                            className="h-full rounded-full bg-forest transition-all"
+                            style={{ width: `${Number(score)}%` }}
+                          />
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+
+                {/* Voice Delivery Overview */}
+                <div className="mt-5 rounded-lg border border-line bg-paper-raised p-3.5">
+                  <span className="text-[11px] font-bold uppercase tracking-wider text-forest flex items-center gap-1.5">
+                    <Gauge className="h-3.5 w-3.5" />
+                    Statistik Penyampaian Suara
+                  </span>
+                  <div className="mt-2 grid grid-cols-3 gap-2 text-center">
+                    <div>
+                      <p className="font-serif text-lg font-bold text-ink">
+                        {sessionSummary.voiceStats.avgWpm ?? "—"}
+                      </p>
+                      <span className="text-[10px] text-ink-soft">Kata/Menit (Ideal 110-150)</span>
+                    </div>
+                    <div>
+                      <p className="font-serif text-lg font-bold text-ink">
+                        {sessionSummary.voiceStats.totalFillers}
+                      </p>
+                      <span className="text-[10px] text-ink-soft">Kata Pengisi (eee/um)</span>
+                    </div>
+                    <div>
+                      <p className="font-serif text-lg font-bold text-ink">
+                        {sessionSummary.voiceStats.totalLongPauses}
+                      </p>
+                      <span className="text-[10px] text-ink-soft">Jeda Panjang (&gt;0,6 dtk)</span>
+                    </div>
+                  </div>
+                </div>
               </div>
             </div>
 
-            {/* Detailed Questions Summary */}
+            {/* Dedicated Personality & Work Style Section */}
+            <div className="rounded-xl border border-forest/20 bg-forest-tint/25 p-5 space-y-4">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <h3 className="font-serif text-lg font-bold text-ink flex items-center gap-2">
+                  <UserCheck className="h-5 w-5 text-forest" />
+                  Analisis Kepribadian &amp; Gaya Kerja
+                </h3>
+                <div className="flex flex-wrap gap-1.5">
+                  {sessionSummary.personality.traits.map((trait, idx) => (
+                    <span
+                      key={idx}
+                      className="rounded-full bg-white border border-forest/20 px-2.5 py-0.5 text-[11px] font-semibold text-forest"
+                    >
+                      {trait}
+                    </span>
+                  ))}
+                </div>
+              </div>
+
+              <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-5">
+                <div className="rounded-lg border border-line bg-paper-raised p-3 sm:col-span-2 lg:col-span-1">
+                  <span className="text-[10px] font-bold uppercase text-ink-soft">
+                    Problem Solving
+                  </span>
+                  <p className="mt-1 text-xs font-bold text-ink">
+                    {sessionSummary.personality.problemSolvingStyle}
+                  </p>
+                </div>
+                <div className="rounded-lg border border-line bg-paper-raised p-3 sm:col-span-2 lg:col-span-1">
+                  <span className="text-[10px] font-bold uppercase text-ink-soft">
+                    Gaya Komunikasi
+                  </span>
+                  <p className="mt-1 text-xs font-bold text-ink">
+                    {sessionSummary.personality.communicationStyle}
+                  </p>
+                </div>
+                <div className="rounded-lg border border-line bg-paper-raised p-3">
+                  <span className="text-[10px] font-bold uppercase text-ink-soft">
+                    Ownership &amp; Inisiatif
+                  </span>
+                  <p className="mt-1 font-serif text-xl font-bold text-forest">
+                    {sessionSummary.personality.ownership}/100
+                  </p>
+                </div>
+                <div className="rounded-lg border border-line bg-paper-raised p-3">
+                  <span className="text-[10px] font-bold uppercase text-ink-soft">
+                    Kolaborasi Tim
+                  </span>
+                  <p className="mt-1 font-serif text-xl font-bold text-forest">
+                    {sessionSummary.personality.collaboration}/100
+                  </p>
+                </div>
+                <div className="rounded-lg border border-line bg-paper-raised p-3">
+                  <span className="text-[10px] font-bold uppercase text-ink-soft">
+                    Ketenangan (Composure)
+                  </span>
+                  <p className="mt-1 font-serif text-xl font-bold text-forest">
+                    {sessionSummary.personality.composure}/100
+                  </p>
+                </div>
+              </div>
+
+              <p className="text-xs leading-relaxed text-ink">
+                {sessionSummary.personality.summary}
+              </p>
+            </div>
+
+            {/* Detailed Questions & Audio Replay Summary */}
             <div className="space-y-4">
               <h3 className="font-serif text-lg font-bold text-ink">
-                Ringkasan Jawaban & Masukan per Pertanyaan
+                Riwayat Pertanyaan, Rekaman Suara &amp; Masukan
               </h3>
               <div className="divide-y divide-line rounded-xl border border-line bg-paper overflow-hidden">
                 {evaluationsHistory.map((item, idx) => (
-                  <div key={idx} className="p-4 space-y-2">
-                    <div className="flex items-center justify-between gap-4">
+                  <div key={idx} className="p-4 space-y-2.5">
+                    <div className="flex items-start justify-between gap-4">
                       <span className="text-xs font-bold text-ink">
                         Q{idx + 1}: {item.question.question}
                       </span>
-                      <span className={`shrink-0 rounded px-2 py-0.5 text-xs font-bold ${
-                        item.evaluation.score >= 80 ? "bg-emerald-100 text-emerald-800" : "bg-amber-100 text-amber-800"
-                      }`}>
+                      <span
+                        className={`shrink-0 rounded px-2 py-0.5 text-xs font-bold ${
+                          item.evaluation.score >= 80
+                            ? "bg-emerald-100 text-emerald-800"
+                            : item.evaluation.score >= 60
+                              ? "bg-amber-100 text-amber-800"
+                              : "bg-rose-100 text-rose-800"
+                        }`}
+                      >
                         Skor: {item.evaluation.score}/100
                       </span>
                     </div>
 
-                    <div className="text-[11px] text-ink-soft line-clamp-2 bg-paper-raised p-2 rounded border border-line/60">
-                      <b>Jawaban Anda:</b> "{item.answer}"
+                    <div className="text-xs text-ink-soft bg-paper-raised p-2.5 rounded border border-line/60">
+                      <b>Jawabanmu:</b> &ldquo;{item.answer}&rdquo;
                     </div>
 
-                    <div className="text-[11px] text-forest">
-                      <b>Poin Peningkatan Utama:</b> {item.evaluation.improvements[0] || "Pertahankan akurasi penjelasan."}
+                    <div className="text-xs text-forest">
+                      <b>Saran Utama:</b>{" "}
+                      {item.evaluation.improvements[0] || "Pertahankan akurasi penjelasan."}
                     </div>
+
                     {item.audioUrl && (
                       <div className="max-w-md rounded-lg border border-line bg-paper-raised p-3">
-                        <p className="mb-2 text-[11px] font-semibold text-ink">
-                          Rekaman lokal{item.deliveryMetrics
-                            ? ` · ${item.deliveryMetrics.durationSeconds} dtk`
+                        <p className="mb-1.5 text-[11px] font-semibold text-ink">
+                          Putar Ulang Rekaman
+                          {item.deliveryMetrics
+                            ? ` · ${item.deliveryMetrics.durationSeconds} dtk (${item.deliveryMetrics.wordsPerMinute ?? "—"} kata/mnt)`
                             : ""}
                         </p>
-                        <audio controls src={item.audioUrl} className="w-full" />
+                        <audio controls src={item.audioUrl} className="w-full h-9" />
                       </div>
-                    )}
-                    {item.deliveryMetrics && (
-                      <p className="text-[11px] text-ink-soft">
-                        Indikator perkiraan: {item.deliveryMetrics.wordsPerMinute ?? "—"} kata/menit,
-                        {" "}{item.deliveryMetrics.fillerWords} kata pengisi
-                        {item.deliveryMetrics.longPauses === null
-                          ? ""
-                          : `, ${item.deliveryMetrics.longPauses} jeda panjang`}.
-                      </p>
                     )}
                   </div>
                 ))}
@@ -1528,31 +2760,43 @@ export function InterviewPage() {
             </div>
 
             {/* Bottom Actions */}
-            <div className="pt-4 border-t border-line flex flex-wrap items-center justify-between gap-4">
-              <button
-                onClick={() => {
-                  discardSessionRecordings();
-                  setEvaluationsHistory([]);
-                  setCurrentEvaluation(null);
-                  setUserAnswer("");
-                  setStep("setup");
-                }}
-                className="flex items-center gap-1.5 rounded-xl border border-line bg-paper-raised px-5 py-2.5 text-xs font-semibold text-ink hover:border-forest"
-              >
-                <RotateCcw className="h-4 w-4" />
-                <span>Mulai Sesi Baru</span>
-              </button>
+            <div className="pt-4 border-t border-line flex flex-wrap items-center justify-between gap-3">
+              <div className="flex flex-wrap items-center gap-2.5">
+                <button
+                  type="button"
+                  onClick={() => {
+                    discardSessionRecordings();
+                    setEvaluationsHistory([]);
+                    setCurrentEvaluation(null);
+                    setUserAnswer("");
+                    setStep("setup");
+                  }}
+                  className="flex items-center gap-1.5 rounded-xl border border-line bg-paper-raised px-4 py-2.5 text-xs font-semibold text-ink hover:border-forest cursor-pointer"
+                >
+                  <RotateCcw className="h-4 w-4" />
+                  <span>Coba Interview Lagi</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => void handleCopyReport()}
+                  className="flex items-center gap-1.5 rounded-xl border border-line bg-paper-raised px-4 py-2.5 text-xs font-semibold text-ink hover:border-forest cursor-pointer"
+                >
+                  <Copy className="h-4 w-4" />
+                  <span>Salin Laporan</span>
+                </button>
+              </div>
 
               <div className="flex items-center gap-3">
                 <Link
                   to="/jobs"
-                  className="rounded-xl border border-line bg-paper-raised px-5 py-2.5 text-xs font-semibold text-ink hover:border-forest"
+                  className="rounded-xl border border-line bg-paper-raised px-4 py-2.5 text-xs font-semibold text-ink hover:border-forest"
                 >
                   Cari Lowongan Sesuai
                 </Link>
                 <Link
                   to="/dashboard"
-                  className="rounded-xl bg-forest px-6 py-2.5 text-xs font-bold text-white shadow hover:bg-forest-dark"
+                  className="rounded-xl bg-forest px-5 py-2.5 text-xs font-bold text-white shadow hover:bg-forest-dark"
                 >
                   Kembali ke Dashboard
                 </Link>

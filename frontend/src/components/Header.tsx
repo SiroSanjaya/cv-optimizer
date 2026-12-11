@@ -13,6 +13,7 @@ import {
   LogIn,
   LogOut,
   Menu,
+  Mic,
   Search,
   Sparkles,
   User as UserIcon,
@@ -24,6 +25,7 @@ const primaryNavItems = [
   { to: "/profile", label: "Profil Karier", icon: UserIcon },
   { to: "/optimize", label: "Optimasi CV", icon: FileText },
   { to: "/vault", label: "Story Vault", icon: Sparkles },
+  { to: "/interview", label: "Interview AI", icon: Mic },
   { to: "/tracker", label: "Tracker", icon: Briefcase },
   { to: "/jobs", label: "Lowongan", icon: Search },
 ];
@@ -144,7 +146,6 @@ export function Header() {
                 className={`flex items-center gap-1 rounded-lg px-3 py-2 text-sm font-medium transition-colors ${
                   moreOpen ||
                   isActive("/career-development") ||
-                  isActive("/interview") ||
                   isActive("/faq")
                     ? "bg-forest-tint text-forest"
                     : "text-ink-soft hover:bg-paper hover:text-ink"
@@ -162,22 +163,12 @@ export function Header() {
                 >
                   {user && (
                     <Link
-                                  to="/career-development"
-                                  onClick={closeMenus}
-                                  className={linkClass("/career-development")}
-                                >
-                                  <Sparkles className="h-4 w-4" />
-                                  Pengembangan Karier
-                                </Link>
-                              )}
-                              {user && (
-                                <Link
-                                  to="/interview"
+                      to="/career-development"
                       onClick={closeMenus}
-                      className={linkClass("/interview")}
+                      className={linkClass("/career-development")}
                     >
                       <Sparkles className="h-4 w-4" />
-                      Latihan Wawancara
+                      Pengembangan Karier
                     </Link>
                   )}
                   <Link

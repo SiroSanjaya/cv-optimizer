@@ -96,3 +96,58 @@ export async function countLongPauses(blob: Blob): Promise<number> {
     await context.close();
   }
 }
+
+export function pickBestSpeechVoice(
+  voices: SpeechSynthesisVoice[],
+  language: "id" | "en"
+): SpeechSynthesisVoice | null {
+  if (!voices.length) return null;
+  const targetLocale = language === "id" ? "id-id" : "en-us";
+  const prefix = language.toLowerCase();
+
+  const scoreVoice = (voice: SpeechSynthesisVoice): number => {
+    const lang = voice.lang.toLowerCase();
+    const name = voice.name.toLowerCase();
+    let score = 0;
+    if (lang === targetLocale) score += 100;
+    else if (lang.startsWith(`${prefix}-`) || lang.startsWith(`${prefix}_`) || lang === prefix) score += 60;
+    else return -1;
+
+    if (name.includes("natural") || name.includes("online") || name.includes("google") || name.includes("neural")) {
+      score += 40;
+    }
+    if (name.includes("microsoft") || name.includes("aria") || name.includes("gadis") || name.includes("ardi")) {
+      score += 20;
+    }
+    if (!voice.localService) score += 10;
+    return score;
+  };
+
+  let best: SpeechSynthesisVoice | null = null;
+  let bestScore = -1;
+  for (const voice of voices) {
+    const score = scoreVoice(voice);
+    if (score > bestScore) {
+      best = voice;
+      bestScore = score;
+    }
+  }
+  return best;
+}
+
+export function blobToBase64(blob: Blob): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onloadend = () => {
+      const result = typeof reader.result === "string" ? reader.result : "";
+      const commaIndex = result.indexOf(",");
+      if (commaIndex === -1) {
+        reject(new Error("Gagal membaca data audio."));
+        return;
+      }
+      resolve(result.slice(commaIndex + 1));
+    };
+    reader.onerror = () => reject(new Error("Gagal mengonversi rekaman audio."));
+    reader.readAsDataURL(blob);
+  });
+}

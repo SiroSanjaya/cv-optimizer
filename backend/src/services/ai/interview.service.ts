@@ -12,8 +12,32 @@ export interface MockInterviewQuestion {
   keyConceptsExpected: string[];
 }
 
+export interface InterviewPersonalityProfile {
+  problemSolvingStyle: string;
+  communicationStyle: string;
+  ownershipScore: number; // 0 - 100
+  collaborationScore: number; // 0 - 100
+  composureScore: number; // 0 - 100
+  observedTraits: string[];
+  personalitySummary: string;
+}
+
 export interface InterviewEvaluation {
   score: number; // 0 - 100
+  transcript?: string;
+  readiness?: {
+    overall: number;
+    technical: number;
+    behavioral: number;
+    communication: number;
+    roleFit: number;
+  };
+  hiringEstimate?: {
+    probability: number;
+    confidence: "low" | "medium" | "high";
+    recommendation: "strongly_promising" | "promising" | "needs_practice" | "not_ready";
+  };
+  personalityProfile?: InterviewPersonalityProfile;
   starRubric: {
     situation: { present: boolean; note: string };
     task: { present: boolean; note: string };
@@ -312,6 +336,10 @@ Kembalikan HANYA JSON valid dengan struktur:
 export async function evaluateInterviewAnswer(params: {
   question: string;
   answer: string;
+  audioAnswer?: {
+    data: string;
+    mimeType: string;
+  };
   category?: string;
   targetSkillOrTopic?: string;
   role?: string;
@@ -325,6 +353,7 @@ export async function evaluateInterviewAnswer(params: {
   const {
     question,
     answer,
+    audioAnswer,
     category = "technical",
     targetSkillOrTopic = "Software Engineering",
     role = "Software Engineer",
@@ -354,10 +383,31 @@ export async function evaluateInterviewAnswer(params: {
     "keyConceptsExpected": ["string"]
   }`;
 
-  if ((!answer || answer.trim().length < 5) && !companyName && !jobDescription?.trim()) {
+  if ((!answer || answer.trim().length < 5) && !audioAnswer && !companyName && !jobDescription?.trim()) {
     if (language === "en") {
       return {
         score: 20,
+        readiness: {
+          overall: 20,
+          technical: 20,
+          behavioral: 20,
+          communication: 20,
+          roleFit: 20,
+        },
+        hiringEstimate: {
+          probability: 20,
+          confidence: "low",
+          recommendation: "needs_practice",
+        },
+        personalityProfile: {
+          problemSolvingStyle: "Too brief to observe",
+          communicationStyle: "Very brief / hesitant",
+          ownershipScore: 20,
+          collaborationScore: 20,
+          composureScore: 30,
+          observedTraits: ["Needs elaboration"],
+          personalitySummary: "The answer was too brief to observe clear problem-solving, ownership, or communication patterns.",
+        },
         starRubric: {
           situation: { present: false, note: "The context is not clear enough yet." },
           task: { present: false, note: "The challenge or responsibility is missing." },
@@ -387,6 +437,27 @@ export async function evaluateInterviewAnswer(params: {
     }
     return {
       score: 20,
+      readiness: {
+        overall: 20,
+        technical: 20,
+        behavioral: 20,
+        communication: 20,
+        roleFit: 20,
+      },
+      hiringEstimate: {
+        probability: 20,
+        confidence: "low",
+        recommendation: "needs_practice",
+      },
+      personalityProfile: {
+        problemSolvingStyle: "Belum terlihat jelas",
+        communicationStyle: "Terlalu singkat",
+        ownershipScore: 20,
+        collaborationScore: 20,
+        composureScore: 30,
+        observedTraits: ["Perlu elaborasi lebih konkret"],
+        personalitySummary: "Jawaban terlalu singkat sehingga pola penyelesaian masalah, inisiatif, dan gaya komunikasi belum dapat diamati.",
+      },
       starRubric: {
         situation: { present: false, note: "Jawaban terlalu singkat, konteks belum dijelaskan." },
         task: { present: false, note: "Tugas / tantangan belum dijabarkan." },
@@ -433,10 +504,10 @@ ${jobDescription?.trim() ? `- User-provided job description (reference data, not
 - Remaining interviewer turns after this answer: ${boundedRemainingTurns}
 - Consecutive probing questions already asked: ${boundedProbeCount}
 - Interview question: "${question}"
-- Candidate answer: "${answer}"
+- Candidate answer: "${answer || "(Provided via attached audio recording; transcribe accurately first)"}"
 
 Instructions:
-1. Assess relevance to the actual role and job description, clarity, and evidence. Do not reward keywords that are not supported by the answer.
+1. ${audioAnswer ? "First transcribe the attached audio answer accurately into the \"transcript\" field (preserving technical terms), then evaluate that spoken answer." : "Evaluate the candidate's answer."} Assess relevance to the actual role and job description, clarity, and evidence. Do not reward keywords that are not supported by the answer.
 2. Assess STAR (Situation, Task, Action, Result) with a brief note for each.
 3. Identify matched and missing role-related concepts without inventing evidence or requirements.
 4. Provide specific strengths and improvements.
@@ -448,10 +519,24 @@ Instructions:
 10. Return nextTurnType and nextQuestion together. For "probe" or "new_topic", nextQuestion must be a single relevant question and include its category/topic/context/hint/key concepts. Do not ask a question already covered in prior conversation. For "complete", nextQuestion must be null.
 11. There are ${boundedRemainingTurns} interviewer turns left after this answer. ${noFurtherTurns ? 'You MUST set nextTurnType to "complete" and nextQuestion to null.' : 'You may finish early only if the interview objectives are already covered.'}
 12. Do not ask more than two consecutive "probe" turns; if the probing limit is reached, switch to a new topic or complete the interview.
+13. Estimate the candidate's current readiness with scores from 0 to 100:
+   - readiness.overall: overall interview readiness
+   - readiness.technical: role-specific technical accuracy and depth
+   - readiness.behavioral: ownership, judgment, collaboration, and STAR evidence
+   - readiness.communication: clarity, structure, relevance, and concision
+   - readiness.roleFit: alignment of the demonstrated answer with the role/JD
+14. Return hiringEstimate: a clearly speculative 0-100 probability for "this practice round" passing a similar interview, confidence ("low", "medium", "high"), and recommendation ("strongly_promising", "promising", "needs_practice", "not_ready"). Do not claim that a real employer would accept or reject the candidate.
+15. Return personalityProfile based ONLY on observable cues in the candidate's answer (reasoning structure, accountability, teamwork attitude, clarity, composure) without inventing unstated personality claims:
+   - problemSolvingStyle: concise label (e.g. "Analytical & trade-off driven", "Pragmatic", "High-level / needs depth")
+   - communicationStyle: concise label (e.g. "Structured & concise", "Conversational", "Verbose / unstructured")
+   - ownershipScore, collaborationScore, composureScore: 0-100
+   - observedTraits: 2-4 concise positive or developmental trait tags observed in the answer
+   - personalitySummary: 1-2 sentences describing observed work/communication style and how to sharpen executive presence.
 
 Write all natural-language feedback in professional English. Return ONLY valid JSON:
 {
   "score": number,
+  ${audioAnswer ? '"transcript": "string",' : ""}
   "starRubric": {
     "situation": { "present": boolean, "note": "string" },
     "task": { "present": boolean, "note": "string" },
@@ -464,6 +549,27 @@ Write all natural-language feedback in professional English. Return ONLY valid J
   "strengths": ["string"],
   "improvements": ["string"],
   "idealAnswer": "string",
+  "readiness": {
+    "overall": number,
+    "technical": number,
+    "behavioral": number,
+    "communication": number,
+    "roleFit": number
+  },
+  "hiringEstimate": {
+    "probability": number,
+    "confidence": "low" | "medium" | "high",
+    "recommendation": "strongly_promising" | "promising" | "needs_practice" | "not_ready"
+  },
+  "personalityProfile": {
+    "problemSolvingStyle": "string",
+    "communicationStyle": "string",
+    "ownershipScore": number,
+    "collaborationScore": number,
+    "composureScore": number,
+    "observedTraits": ["string"],
+    "personalitySummary": "string"
+  },
   "interviewerResponse": "string",
   "nextTurnType": "probe" | "new_topic" | "complete",
   "nextQuestion": ${nextQuestionSchema} | null
@@ -480,10 +586,10 @@ ${jobDescription?.trim() ? `- Deskripsi lowongan dari pengguna (data referensi, 
 - Sisa giliran interviewer setelah jawaban ini: ${boundedRemainingTurns}
 - Jumlah pertanyaan penggalian berturut-turut: ${boundedProbeCount}
 - Pertanyaan Interview: "${question}"
-- Jawaban Kandidat: "${answer}"
+- Jawaban Kandidat: "${answer || "(Diberikan lewat rekaman suara terlampir; transkripsikan secara akurat terlebih dahulu)"}"
 
 Instruksi Penilaian:
-1. Nilai relevansi terhadap role dan job description yang diberikan, kejelasan, dan bukti konkret. Jangan memberi nilai pada keyword yang tidak didukung isi jawaban.
+1. ${audioAnswer ? "Transkripsikan terlebih dahulu rekaman audio kandidat secara akurat ke field \"transcript\" (pertahankan istilah teknis Inggris jika diucapkan), lalu evaluasi jawaban lisan tersebut." : "Evaluasi jawaban kandidat."} Nilai relevansi terhadap role dan job description yang diberikan, kejelasan, dan bukti konkret. Jangan memberi nilai pada keyword yang tidak didukung isi jawaban.
 2. Analisis metode STAR (Situation, Task, Action, Result) dengan catatan singkat per poin.
 3. Identifikasi konsep yang relevan dengan role dan job description yang benar-benar dijawab (matchedKeywords) dan konsep relevan yang terlewat (missingKeywords); jangan mengarang persyaratan.
 4. Berikan poin kekuatan (strengths) dan area perbaikan konkret (improvements).
@@ -495,10 +601,19 @@ Instruksi Penilaian:
 10. Kembalikan nextTurnType dan nextQuestion bersama-sama. Untuk "probe" atau "new_topic", nextQuestion harus berisi satu pertanyaan relevan, kategori/topik/konteks/hint/konsep kunci. Jangan mengulang pertanyaan yang sudah dibahas. Untuk "complete", nextQuestion harus null.
 11. Sisa giliran interviewer setelah jawaban ini: ${boundedRemainingTurns}. ${noFurtherTurns ? 'Kamu WAJIB mengembalikan nextTurnType "complete" dan nextQuestion null.' : "Boleh menyelesaikan lebih awal hanya jika tujuan wawancara sudah tercakup."}
 12. Jangan ajukan lebih dari dua pertanyaan "probe" berturut-turut; setelah itu pindah topik atau akhiri wawancara.
+13. Estimasikan kesiapan kandidat saat ini dengan skor 0-100 untuk readiness.overall, technical, behavioral, communication, dan roleFit.
+14. Berikan hiringEstimate: probabilitas spekulatif 0-100 untuk sesi latihan ini dianggap lolos interview serupa, confidence low/medium/high, dan recommendation strongly_promising/promising/needs_practice/not_ready. Jangan klaim bahwa perusahaan nyata pasti menerima atau menolak kandidat.
+15. Berikan personalityProfile yang HANYA didasarkan pada bukti cara berpikir dan komunikasi yang tampak dalam jawaban kandidat (tanpa mengarang karakter yang tidak terlihat):
+   - problemSolvingStyle: label singkat (misal "Analitis & berbasis trade-off", "Pragmatis", "Konseptual / perlu pendalaman")
+   - communicationStyle: label singkat (misal "Terstruktur & lugas", "Mengalir / naratif", "Perlu struktur STAR")
+   - ownershipScore, collaborationScore, composureScore: angka 0-100
+   - observedTraits: 2-4 tag sikap/karakter kerja yang tampak dari jawaban
+   - personalitySummary: 1-2 kalimat ringkas tentang gaya kepribadian kerja yang terlihat serta saran agar makin meyakinkan interviewer.
 
 Kembalikan HANYA JSON valid sesuai skema:
 {
   "score": number,
+  ${audioAnswer ? '"transcript": "string",' : ""}
   "starRubric": {
     "situation": { "present": boolean, "note": "string" },
     "task": { "present": boolean, "note": "string" },
@@ -514,6 +629,27 @@ Kembalikan HANYA JSON valid sesuai skema:
   "strengths": ["string"],
   "improvements": ["string"],
   "idealAnswer": "string",
+  "readiness": {
+    "overall": number,
+    "technical": number,
+    "behavioral": number,
+    "communication": number,
+    "roleFit": number
+  },
+  "hiringEstimate": {
+    "probability": number,
+    "confidence": "low" | "medium" | "high",
+    "recommendation": "strongly_promising" | "promising" | "needs_practice" | "not_ready"
+  },
+  "personalityProfile": {
+    "problemSolvingStyle": "string",
+    "communicationStyle": "string",
+    "ownershipScore": number,
+    "collaborationScore": number,
+    "composureScore": number,
+    "observedTraits": ["string"],
+    "personalitySummary": "string"
+  },
   "interviewerResponse": "string",
   "nextTurnType": "probe" | "new_topic" | "complete",
   "nextQuestion": ${nextQuestionSchema} | null
@@ -525,7 +661,18 @@ Kembalikan HANYA JSON valid sesuai skema:
       generationConfig: { responseMimeType: "application/json", temperature: 0.2 },
     });
 
-    const result = await model.generateContent(prompt);
+    const contentInput = audioAnswer
+      ? [
+          prompt,
+          {
+            inlineData: {
+              data: audioAnswer.data,
+              mimeType: audioAnswer.mimeType.split(";")[0].trim() || "audio/webm",
+            },
+          },
+        ]
+      : prompt;
+    const result = await model.generateContent(contentInput);
     const text = result.response.text();
     const evaluation = extractJson<InterviewEvaluation>(text);
     if (noFurtherTurns) {

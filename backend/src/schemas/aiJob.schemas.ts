@@ -39,6 +39,10 @@ const interviewStartInputSchema = z.object({
 const interviewEvaluateInputSchema = z.object({
   question: z.string().min(1).max(10_000),
   answer: z.string().max(20_000),
+  audioAnswer: z.object({
+    data: z.string().min(16).max(4_000_000),
+    mimeType: z.string().regex(/^audio\/[a-z0-9.+-]+(?:;\s*codecs=[a-z0-9.,-]+)?$/i).max(100),
+  }).optional(),
   category: z.enum(["technical", "behavioral", "system_design"]).optional(),
   targetSkillOrTopic: z.string().max(200).optional(),
   role: z.string().max(200).optional(),

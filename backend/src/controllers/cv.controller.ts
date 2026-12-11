@@ -282,7 +282,7 @@ export async function getInterviewPrepController(
 
 /**
  * POST /api/cv/interview/start
- * Body: { role, companyName, level, type, cvSkills, jobDescription, questionCount }
+ * Body: { role, companyName, level, type, language, cvSkills, jobDescription, questionCount }
  */
 export async function startMockInterviewSession(
   req: Request,
@@ -290,12 +290,22 @@ export async function startMockInterviewSession(
   next: NextFunction
 ) {
   try {
-    const { role, companyName, level, type, cvSkills, jobDescription, questionCount } = req.body;
+    const {
+      role,
+      companyName,
+      level,
+      type,
+      language,
+      cvSkills,
+      jobDescription,
+      questionCount,
+    } = req.body;
     const questions = await generateInterviewSession({
       role,
       companyName,
       level,
       type,
+      language,
       cvSkills,
       jobDescription,
       questionCount: Number(questionCount) || 4,
