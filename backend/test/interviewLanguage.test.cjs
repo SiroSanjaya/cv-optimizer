@@ -263,6 +263,59 @@ test("interview questions and adaptive follow-ups use company and job-descriptio
   }
 });
 
+test("interview AI falls back to backup model when primary model returns 503 high demand", async () => {
+  const originalApiKey = process.env.GEMINI_API_KEY;
+  const originalGetGenerativeModel = GoogleGenerativeAI.prototype.getGenerativeModel;
+  const attemptedModels = [];
+  process.env.GEMINI_API_KEY = "test-key";
+
+  GoogleGenerativeAI.prototype.getGenerativeModel = function ({ model }) {
+    attemptedModels.push(model);
+    return {
+      generateContent: async () => {
+        if (attemptedModels.length === 1) {
+          throw new Error("[503 Service Unavailable] This model is currently experiencing high demand.");
+        }
+        return {
+          response: {
+            text: () =>
+              JSON.stringify({
+                questions: [
+                  {
+                    id: "q-1",
+                    question: "Tell me about yourself and why you are interested in Example Corp.",
+                    category: "behavioral",
+                    targetSkillOrTopic: "Self-Introduction & Role Motivation",
+                    context: "Opening turn",
+                    hint: "Present-Past-Future",
+                    keyConceptsExpected: ["Background", "Motivation"],
+                  },
+                ],
+              }),
+          },
+        };
+      },
+    };
+  };
+
+  try {
+    const questions = await generateInterviewSession({
+      role: "Software Engineer",
+      companyName: "Example Corp",
+      jobDescription: "Build APIs.",
+      questionCount: 1,
+      language: "en",
+    });
+    assert.equal(attemptedModels.length, 2);
+    assert.equal(questions.length, 1);
+    assert.match(questions[0].question, /Tell me about yourself/);
+  } finally {
+    GoogleGenerativeAI.prototype.getGenerativeModel = originalGetGenerativeModel;
+    if (originalApiKey === undefined) delete process.env.GEMINI_API_KEY;
+    else process.env.GEMINI_API_KEY = originalApiKey;
+  }
+});
+
 test("audio answer attachment forwards inlineData audio and returns transcript + personalityProfile", async () => {
   const originalApiKey = process.env.GEMINI_API_KEY;
   const originalGetGenerativeModel = GoogleGenerativeAI.prototype.getGenerativeModel;

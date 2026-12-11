@@ -212,6 +212,26 @@ const FALLBACK_QUESTIONS_EN: Record<string, MockInterviewQuestion[]> = {
   ],
 };
 
+const BACKUP_INTERVIEW_MODELS = [
+  "gemini-3.5-flash",
+  "gemini-3.6-flash",
+  "gemini-3.8-flash",
+];
+
+function isTransientAiError(err: unknown): boolean {
+  if (!(err instanceof Error)) return false;
+  const msg = err.message;
+  return (
+    msg.includes("503") ||
+    msg.includes("429") ||
+    msg.includes("Service Unavailable") ||
+    msg.includes("high demand") ||
+    msg.includes("overloaded") ||
+    msg.includes("quota") ||
+    msg.includes("Resource has been exhausted")
+  );
+}
+
 function getGeminiClient(): { client: GoogleGenerativeAI; modelName: string } | null {
   const apiKey = process.env.GEMINI_API_KEY;
   if (!apiKey) return null;
@@ -220,6 +240,41 @@ function getGeminiClient(): { client: GoogleGenerativeAI; modelName: string } | 
     client: new GoogleGenerativeAI(apiKey),
     modelName,
   };
+}
+
+async function generateWithModelFallback(
+  ai: { client: GoogleGenerativeAI; modelName: string },
+  contentInput: Parameters<ReturnType<GoogleGenerativeAI["getGenerativeModel"]>["generateContent"]>[0],
+  temperature: number
+): Promise<string> {
+  const candidateModels = Array.from(
+    new Set([ai.modelName, ...BACKUP_INTERVIEW_MODELS])
+  );
+  let lastError: unknown;
+
+  for (let i = 0; i < candidateModels.length; i += 1) {
+    const modelName = candidateModels[i];
+    try {
+      const model = ai.client.getGenerativeModel({
+        model: modelName,
+        generationConfig: { responseMimeType: "application/json", temperature },
+      });
+      const result = await model.generateContent(contentInput);
+      return result.response.text();
+    } catch (err) {
+      lastError = err;
+      if (!isTransientAiError(err) || i === candidateModels.length - 1) {
+        throw err;
+      }
+      logger.warn("interview_ai_model_fallback", {
+        failedModel: modelName,
+        nextModel: candidateModels[i + 1],
+      });
+      await new Promise((resolve) => setTimeout(resolve, 400));
+    }
+  }
+
+  throw lastError;
 }
 
 /**
@@ -327,13 +382,7 @@ Kembalikan HANYA JSON valid dengan struktur:
 }`;
 
   try {
-    const model = ai.client.getGenerativeModel({
-      model: ai.modelName,
-      generationConfig: { responseMimeType: "application/json", temperature: 0.4 },
-    });
-
-    const result = await model.generateContent(prompt);
-    const text = result.response.text();
+    const text = await generateWithModelFallback(ai, prompt, 0.4);
     const parsed = extractJson<{ questions: MockInterviewQuestion[] }>(text);
 
     if (Array.isArray(parsed.questions) && parsed.questions.length > 0) {
@@ -756,11 +805,6 @@ Kembalikan HANYA JSON valid sesuai skema:
 }`;
 
   try {
-    const model = ai.client.getGenerativeModel({
-      model: ai.modelName,
-      generationConfig: { responseMimeType: "application/json", temperature: 0.2 },
-    });
-
     const contentInput = audioAnswer
       ? [
         prompt,
@@ -772,8 +816,7 @@ Kembalikan HANYA JSON valid sesuai skema:
         },
       ]
       : prompt;
-    const result = await model.generateContent(contentInput);
-    const text = result.response.text();
+    const text = await generateWithModelFallback(ai, contentInput, 0.2);
     const evaluation = extractJson<InterviewEvaluation>(text);
     if (noFurtherTurns) {
       return { ...evaluation, nextTurnType: "complete", nextQuestion: null };
