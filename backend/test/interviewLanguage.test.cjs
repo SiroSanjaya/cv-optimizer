@@ -311,6 +311,32 @@ test("audio answer attachment forwards inlineData audio and returns transcript +
                   observedTraits: ["Terstruktur", "Berorientasi solusi"],
                   personalitySummary: "Menunjukkan pola pikir sistematis saat menjelaskan arsitektur.",
                 },
+                languageCoaching: {
+                  grammarScore: 72,
+                  vocabularyScore: 76,
+                  fluencyScore: 78,
+                  grammarCorrections: [
+                    {
+                      original: "I am use Redis lock",
+                      corrected: "I used a Redis distributed lock",
+                      explanation: "Use simple past tense for completed project actions and add an article before singular nouns.",
+                    },
+                  ],
+                  vocabularyUpgrades: [
+                    {
+                      casualPhrase: "handle double request",
+                      professionalPhrase: "prevent duplicate concurrent transactions",
+                      contextTip: "More precise for backend payment systems.",
+                    },
+                  ],
+                  answerMistakes: [
+                    {
+                      mistake: "Did not mention lock TTL or failure handling.",
+                      betterApproach: "Explain lock expiration (TTL) and database idempotency constraints.",
+                    },
+                  ],
+                  polishedUserAnswer: "I used a Redis distributed lock paired with an idempotency key to prevent duplicate concurrent checkout requests.",
+                },
                 interviewerResponse: "Pilihan Redis lock menarik. Bagaimana jika Redis failover?",
                 nextTurnType: "complete",
                 nextQuestion: null,
@@ -339,6 +365,7 @@ test("audio answer attachment forwards inlineData audio and returns transcript +
     assert.equal(capturedInput[1].inlineData.mimeType, "audio/webm");
     assert.equal(result.transcript, "Saya memakai Redis lock dan idempotency key.");
     assert.equal(result.personalityProfile?.ownershipScore, 85);
+    assert.equal(result.languageCoaching?.grammarCorrections[0].corrected, "I used a Redis distributed lock");
     assert.equal(result.hiringEstimate?.recommendation, "strongly_promising");
   } finally {
     GoogleGenerativeAI.prototype.getGenerativeModel = originalGetGenerativeModel;

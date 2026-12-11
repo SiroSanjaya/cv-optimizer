@@ -233,8 +233,8 @@ export function InterviewPage() {
   const liveAudioCtxRef = useRef<AudioContext | null>(null);
   const liveWaveformRafRef = useRef<number | null>(null);
   const speechKeepAliveRef = useRef<number | null>(null);
-  const handleSubmitAnswerRef = useRef<() => Promise<void>>(async () => {});
-  const startRecordingRef = useRef<() => Promise<void>>(async () => {});
+  const handleSubmitAnswerRef = useRef<() => Promise<void>>(async () => { });
+  const startRecordingRef = useRef<() => Promise<void>>(async () => { });
 
   // Load voices & subscribe to voiceschanged
   useEffect(() => {
@@ -274,7 +274,7 @@ export function InterviewPage() {
       liveWaveformRafRef.current = null;
     }
     if (liveAudioCtxRef.current) {
-      void liveAudioCtxRef.current.close().catch(() => {});
+      void liveAudioCtxRef.current.close().catch(() => { });
       liveAudioCtxRef.current = null;
     }
     setWaveformBars(Array.from({ length: WAVEFORM_BAR_COUNT }, () => 12));
@@ -339,7 +339,7 @@ export function InterviewPage() {
       testMicRafRef.current = null;
     }
     if (testMicAudioCtxRef.current) {
-      void testMicAudioCtxRef.current.close().catch(() => {});
+      void testMicAudioCtxRef.current.close().catch(() => { });
       testMicAudioCtxRef.current = null;
     }
     testMicStreamRef.current?.getTracks().forEach((t) => t.stop());
@@ -627,12 +627,12 @@ export function InterviewPage() {
       discardActiveRecordingRef.current = false;
       const stream = shouldRecordAudio
         ? await navigator.mediaDevices.getUserMedia({
-            audio: {
-              echoCancellation: true,
-              noiseSuppression: true,
-              autoGainControl: true,
-            },
-          })
+          audio: {
+            echoCancellation: true,
+            noiseSuppression: true,
+            autoGainControl: true,
+          },
+        })
         : null;
 
       if (recordingAttempt !== recordingAttemptRef.current) {
@@ -912,7 +912,7 @@ export function InterviewPage() {
         window.cancelAnimationFrame(liveWaveformRafRef.current);
       }
       if (liveAudioCtxRef.current) {
-        void liveAudioCtxRef.current.close().catch(() => {});
+        void liveAudioCtxRef.current.close().catch(() => { });
       }
       if (testMicTimeoutRef.current !== null) {
         window.clearTimeout(testMicTimeoutRef.current);
@@ -921,7 +921,7 @@ export function InterviewPage() {
         window.cancelAnimationFrame(testMicRafRef.current);
       }
       if (testMicAudioCtxRef.current) {
-        void testMicAudioCtxRef.current.close().catch(() => {});
+        void testMicAudioCtxRef.current.close().catch(() => { });
       }
       testMicStreamRef.current?.getTracks().forEach((track) => track.stop());
       cameraStreamRef.current?.getTracks().forEach((track) => track.stop());
@@ -1241,6 +1241,15 @@ export function InterviewPage() {
           summary: "",
         },
         voiceStats: { avgWpm: null as number | null, totalFillers: 0, totalLongPauses: 0, totalSeconds: 0 },
+        languageCoaching: {
+          grammarAvg: 0,
+          vocabularyAvg: 0,
+          fluencyAvg: 0,
+          hasData: false,
+          grammarCorrections: [] as Array<{ original: string; corrected: string; explanation: string }>,
+          vocabularyUpgrades: [] as Array<{ casualPhrase: string; professionalPhrase: string; contextTip: string }>,
+          answerMistakes: [] as Array<{ mistake: string; betterApproach: string }>,
+        },
       };
     }
 
@@ -1303,6 +1312,22 @@ export function InterviewPage() {
     const totalLongPauses = deliveryItems.reduce((s, m) => s + (m.longPauses ?? 0), 0);
     const totalSeconds = Math.round(deliveryItems.reduce((s, m) => s + m.durationSeconds, 0));
 
+    const coachingItems = evaluationsHistory
+      .map((item) => item.evaluation.languageCoaching)
+      .filter((c): c is NonNullable<InterviewEvaluation["languageCoaching"]> => Boolean(c));
+    const grammarAvg = coachingItems.length
+      ? Math.round(coachingItems.reduce((s, c) => s + c.grammarScore, 0) / coachingItems.length)
+      : 0;
+    const vocabularyAvg = coachingItems.length
+      ? Math.round(coachingItems.reduce((s, c) => s + c.vocabularyScore, 0) / coachingItems.length)
+      : 0;
+    const fluencyAvg = coachingItems.length
+      ? Math.round(coachingItems.reduce((s, c) => s + c.fluencyScore, 0) / coachingItems.length)
+      : 0;
+    const grammarCorrections = coachingItems.flatMap((c) => c.grammarCorrections || []).slice(0, 12);
+    const vocabularyUpgrades = coachingItems.flatMap((c) => c.vocabularyUpgrades || []).slice(0, 10);
+    const answerMistakes = coachingItems.flatMap((c) => c.answerMistakes || []).slice(0, 10);
+
     return {
       avgScore,
       passProbability,
@@ -1325,6 +1350,15 @@ export function InterviewPage() {
           "Penilaian kepribadian kerja dirangkum dari struktur berpikir, kepemilikan masalah, dan kejelasan komunikasi selama simulasi.",
       },
       voiceStats: { avgWpm, totalFillers, totalLongPauses, totalSeconds },
+      languageCoaching: {
+        grammarAvg,
+        vocabularyAvg,
+        fluencyAvg,
+        hasData: coachingItems.length > 0,
+        grammarCorrections,
+        vocabularyUpgrades,
+        answerMistakes,
+      },
     };
   }, [evaluationsHistory]);
 
@@ -1386,6 +1420,19 @@ export function InterviewPage() {
       `- Komunikasi: ${sessionSummary.personality.communicationStyle}`,
       `- Ownership: ${sessionSummary.personality.ownership}/100 | Kolaborasi: ${sessionSummary.personality.collaboration}/100 | Ketenangan: ${sessionSummary.personality.composure}/100`,
       `- Ringkasan: ${sessionSummary.personality.summary}`,
+      ...(sessionSummary.languageCoaching.hasData
+        ? [
+          ``,
+          `Language & Grammar Coaching:`,
+          `- Grammar: ${sessionSummary.languageCoaching.grammarAvg}/100 | Vocabulary: ${sessionSummary.languageCoaching.vocabularyAvg}/100 | Fluency: ${sessionSummary.languageCoaching.fluencyAvg}/100`,
+          ...sessionSummary.languageCoaching.grammarCorrections.map(
+            (g) => `  * "${g.original}" -> "${g.corrected}" (${g.explanation})`
+          ),
+          ...sessionSummary.languageCoaching.vocabularyUpgrades.map(
+            (v) => `  * "${v.casualPhrase}" -> "${v.professionalPhrase}"`
+          ),
+        ]
+        : []),
       ``,
       `Ringkasan Per Pertanyaan:`,
       ...evaluationsHistory.map(
@@ -1422,11 +1469,10 @@ export function InterviewPage() {
                 <button
                   type="button"
                   onClick={() => void toggleCamera()}
-                  className={`inline-flex items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-semibold transition-colors ${
-                    cameraEnabled
-                      ? "border-forest bg-forest-tint text-forest"
-                      : "border-line bg-paper-raised text-ink-soft hover:border-forest"
-                  }`}
+                  className={`inline-flex items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-semibold transition-colors ${cameraEnabled
+                    ? "border-forest bg-forest-tint text-forest"
+                    : "border-line bg-paper-raised text-ink-soft hover:border-forest"
+                    }`}
                 >
                   {cameraEnabled ? (
                     <Video className="h-3.5 w-3.5" />
@@ -1499,11 +1545,10 @@ export function InterviewPage() {
                   <button
                     type="button"
                     onClick={() => void handleTestHardware()}
-                    className={`inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs font-semibold transition-colors ${
-                      isTestingHardware
-                        ? "bg-rose-600 text-white"
-                        : "bg-forest text-white hover:bg-forest-dark"
-                    }`}
+                    className={`inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs font-semibold transition-colors ${isTestingHardware
+                      ? "bg-rose-600 text-white"
+                      : "bg-forest text-white hover:bg-forest-dark"
+                      }`}
                   >
                     {isTestingHardware ? (
                       <>
@@ -1641,10 +1686,16 @@ export function InterviewPage() {
                       className="w-full rounded-lg border border-line bg-paper px-3 py-2.5 text-sm text-ink outline-none focus:border-forest"
                     >
                       <option value="id">Bahasa Indonesia</option>
-                      <option value="en">English</option>
+                      <option value="en">English (Full Grammar &amp; Phrasing Coach)</option>
                     </select>
                   </div>
                 </div>
+
+                {language === "en" && (
+                  <div className="rounded-lg border border-forest/20 bg-forest-tint/35 px-3 py-2 text-[11px] text-forest">
+                    <b>English Coach Aktif:</b> Setiap jawaban akan dicek grammar-nya, diberikan pilihan kata yang lebih profesional, daftar kesalahan jawaban, dan versi fluent dari jawabanmu sendiri.
+                  </div>
+                )}
 
                 <div>
                   <label className="block text-xs font-bold text-ink mb-1.5 uppercase tracking-wider">
@@ -1665,11 +1716,10 @@ export function InterviewPage() {
                             t.id as "technical" | "behavioral" | "system_design" | "mixed"
                           )
                         }
-                        className={`rounded-lg border px-3 py-2 text-left text-xs font-medium transition-all ${
-                          interviewType === t.id
-                            ? "border-forest bg-forest-tint/60 text-forest font-bold shadow-sm"
-                            : "border-line bg-paper text-ink-soft hover:border-line-dark"
-                        }`}
+                        className={`rounded-lg border px-3 py-2 text-left text-xs font-medium transition-all ${interviewType === t.id
+                          ? "border-forest bg-forest-tint/60 text-forest font-bold shadow-sm"
+                          : "border-line bg-paper text-ink-soft hover:border-line-dark"
+                          }`}
                       >
                         {t.label}
                       </button>
@@ -1687,11 +1737,10 @@ export function InterviewPage() {
                         key={cnt}
                         type="button"
                         onClick={() => setQuestionCount(cnt)}
-                        className={`flex-1 rounded-lg border py-2 text-center text-xs font-bold transition-all ${
-                          questionCount === cnt
-                            ? "border-forest bg-forest text-white shadow-sm"
-                            : "border-line bg-paper text-ink hover:bg-paper-raised"
-                        }`}
+                        className={`flex-1 rounded-lg border py-2 text-center text-xs font-bold transition-all ${questionCount === cnt
+                          ? "border-forest bg-forest text-white shadow-sm"
+                          : "border-line bg-paper text-ink hover:bg-paper-raised"
+                          }`}
                       >
                         {cnt} Giliran
                       </button>
@@ -1735,9 +1784,8 @@ export function InterviewPage() {
                   {voiceMode && (
                     <div className="space-y-2 border-t border-forest/15 pt-2.5 pl-7">
                       <label
-                        className={`flex items-start gap-2.5 ${
-                          audioRecordingSupported ? "cursor-pointer" : "opacity-60"
-                        }`}
+                        className={`flex items-start gap-2.5 ${audioRecordingSupported ? "cursor-pointer" : "opacity-60"
+                          }`}
                       >
                         <input
                           type="checkbox"
@@ -1860,11 +1908,10 @@ export function InterviewPage() {
                         key={rate}
                         type="button"
                         onClick={() => setSpeechRate(rate)}
-                        className={`rounded-md px-2 py-1 transition-colors ${
-                          speechRate === rate
-                            ? "bg-forest text-white"
-                            : "text-ink-soft hover:text-ink"
-                        }`}
+                        className={`rounded-md px-2 py-1 transition-colors ${speechRate === rate
+                          ? "bg-forest text-white"
+                          : "text-ink-soft hover:text-ink"
+                          }`}
                       >
                         {rate.toFixed(1)}x
                       </button>
@@ -1898,11 +1945,10 @@ export function InterviewPage() {
                       </>
                     )}
                     <div
-                      className={`relative flex h-14 w-14 items-center justify-center rounded-full border transition-all ${
-                        isSpeaking
-                          ? "border-emerald-300 bg-emerald-500/30 shadow-[0_0_24px_rgba(52,211,153,0.45)]"
-                          : "border-white/20 bg-white/10"
-                      }`}
+                      className={`relative flex h-14 w-14 items-center justify-center rounded-full border transition-all ${isSpeaking
+                        ? "border-emerald-300 bg-emerald-500/30 shadow-[0_0_24px_rgba(52,211,153,0.45)]"
+                        : "border-white/20 bg-white/10"
+                        }`}
                     >
                       <BrainCircuit className="h-6 w-6 text-emerald-200" />
                     </div>
@@ -1914,24 +1960,22 @@ export function InterviewPage() {
                         AI Interviewer
                       </span>
                       <span
-                        className={`inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 text-[10px] font-bold uppercase tracking-wider ${
-                          isSpeaking
-                            ? "bg-emerald-400/20 text-emerald-200"
-                            : isRecording
-                              ? "bg-rose-500/25 text-rose-200"
-                              : evaluating
-                                ? "bg-amber-400/25 text-amber-200"
-                                : "bg-white/10 text-white/80"
-                        }`}
+                        className={`inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 text-[10px] font-bold uppercase tracking-wider ${isSpeaking
+                          ? "bg-emerald-400/20 text-emerald-200"
+                          : isRecording
+                            ? "bg-rose-500/25 text-rose-200"
+                            : evaluating
+                              ? "bg-amber-400/25 text-amber-200"
+                              : "bg-white/10 text-white/80"
+                          }`}
                       >
                         <span
-                          className={`h-1.5 w-1.5 rounded-full ${
-                            isSpeaking
-                              ? "bg-emerald-300 animate-pulse"
-                              : isRecording
-                                ? "bg-rose-400 animate-pulse"
-                                : "bg-white/60"
-                          }`}
+                          className={`h-1.5 w-1.5 rounded-full ${isSpeaking
+                            ? "bg-emerald-300 animate-pulse"
+                            : isRecording
+                              ? "bg-rose-400 animate-pulse"
+                              : "bg-white/60"
+                            }`}
                         />
                         {isSpeaking
                           ? "Sedang Bertanya (Suara)..."
@@ -2063,11 +2107,10 @@ export function InterviewPage() {
                           isFinalizingRecording ||
                           evaluating
                         }
-                        className={`inline-flex items-center gap-2 rounded-full px-5 py-2.5 text-xs font-bold shadow-sm transition-all ${
-                          isRecording
-                            ? "bg-rose-600 text-white hover:bg-rose-700"
-                            : "bg-forest text-white hover:bg-forest-dark"
-                        } disabled:cursor-not-allowed disabled:opacity-50`}
+                        className={`inline-flex items-center gap-2 rounded-full px-5 py-2.5 text-xs font-bold shadow-sm transition-all ${isRecording
+                          ? "bg-rose-600 text-white hover:bg-rose-700"
+                          : "bg-forest text-white hover:bg-forest-dark"
+                          } disabled:cursor-not-allowed disabled:opacity-50`}
                       >
                         {isRecording ? (
                           <>
@@ -2120,9 +2163,8 @@ export function InterviewPage() {
                         {waveformBars.map((height, idx) => (
                           <span
                             key={idx}
-                            className={`w-1 rounded-full transition-all duration-75 ${
-                              isRecording ? "bg-forest" : "bg-line"
-                            }`}
+                            className={`w-1 rounded-full transition-all duration-75 ${isRecording ? "bg-forest" : "bg-line"
+                              }`}
                             style={{ height: `${isRecording ? height : 18}%` }}
                           />
                         ))}
@@ -2261,13 +2303,12 @@ export function InterviewPage() {
                           Evaluasi Jawaban AI
                         </h3>
                         <span
-                          className={`rounded-full px-2.5 py-0.5 text-[10px] font-bold ${
-                            currentEvaluation.score >= 80
-                              ? "bg-emerald-100 text-emerald-800"
-                              : currentEvaluation.score >= 60
-                                ? "bg-amber-100 text-amber-800"
-                                : "bg-rose-100 text-rose-800"
-                          }`}
+                          className={`rounded-full px-2.5 py-0.5 text-[10px] font-bold ${currentEvaluation.score >= 80
+                            ? "bg-emerald-100 text-emerald-800"
+                            : currentEvaluation.score >= 60
+                              ? "bg-amber-100 text-amber-800"
+                              : "bg-rose-100 text-rose-800"
+                            }`}
                         >
                           {currentEvaluation.score >= 80
                             ? "Sangat Kuat"
@@ -2377,6 +2418,146 @@ export function InterviewPage() {
                   </div>
                 )}
 
+                {/* Language, Grammar & Answer Correction Coach */}
+                {currentEvaluation.languageCoaching && (
+                  <div className="rounded-xl border border-forest/25 bg-forest-tint/20 p-5 space-y-4">
+                    <div className="flex flex-wrap items-center justify-between gap-3">
+                      <div>
+                        <h4 className="text-xs font-bold uppercase tracking-wider text-forest flex items-center gap-1.5">
+                          <Languages className="h-4 w-4" />
+                          <span>
+                            {language === "en"
+                              ? "English Grammar, Word Choice & Answer Coach"
+                              : "Pelatih Bahasa, Pilihan Kata & Perbaikan Jawaban"}
+                          </span>
+                        </h4>
+                        <p className="mt-0.5 text-[11px] text-ink-soft">
+                          Koreksi kalimat, pilihan kata yang lebih profesional, kesalahan isi, dan versi fluent dari jawabanmu.
+                        </p>
+                      </div>
+                      <div className="flex flex-wrap items-center gap-2 text-[11px] font-bold">
+                        <span className="rounded-lg border border-line bg-paper-raised px-2.5 py-1 text-ink">
+                          Grammar: <span className="text-forest">{currentEvaluation.languageCoaching.grammarScore}</span>
+                        </span>
+                        <span className="rounded-lg border border-line bg-paper-raised px-2.5 py-1 text-ink">
+                          Vocab: <span className="text-forest">{currentEvaluation.languageCoaching.vocabularyScore}</span>
+                        </span>
+                        <span className="rounded-lg border border-line bg-paper-raised px-2.5 py-1 text-ink">
+                          Fluency: <span className="text-forest">{currentEvaluation.languageCoaching.fluencyScore}</span>
+                        </span>
+                      </div>
+                    </div>
+
+                    {/* Grammar Corrections */}
+                    {currentEvaluation.languageCoaching.grammarCorrections.length > 0 && (
+                      <div className="space-y-2">
+                        <p className="text-xs font-bold text-ink">
+                          Perbaikan Grammar &amp; Struktur Kalimat
+                        </p>
+                        <div className="grid gap-2">
+                          {currentEvaluation.languageCoaching.grammarCorrections.map((item, idx) => (
+                            <div
+                              key={idx}
+                              className="rounded-lg border border-line bg-paper-raised p-3 text-xs space-y-1"
+                            >
+                              <div className="flex flex-wrap items-center gap-2">
+                                <span className="rounded bg-rose-50 px-2 py-0.5 text-rose-800 line-through">
+                                  {item.original}
+                                </span>
+                                <span className="text-ink-soft">→</span>
+                                <span className="rounded bg-emerald-50 px-2 py-0.5 font-semibold text-emerald-800">
+                                  {item.corrected}
+                                </span>
+                              </div>
+                              <p className="text-[11px] text-ink-soft">{item.explanation}</p>
+                            </div>
+                          ))}
+                        </div>
+                      </div>
+                    )}
+
+                    {/* Vocabulary / Word Choice Upgrades */}
+                    {currentEvaluation.languageCoaching.vocabularyUpgrades.length > 0 && (
+                      <div className="space-y-2">
+                        <p className="text-xs font-bold text-ink">
+                          Pilihan Kata &amp; Frasa Lebih Profesional
+                        </p>
+                        <div className="grid gap-2 sm:grid-cols-2">
+                          {currentEvaluation.languageCoaching.vocabularyUpgrades.map((item, idx) => (
+                            <div
+                              key={idx}
+                              className="rounded-lg border border-line bg-paper-raised p-3 text-xs space-y-1"
+                            >
+                              <div className="flex flex-wrap items-center gap-1.5">
+                                <span className="text-ink-soft">&ldquo;{item.casualPhrase}&rdquo;</span>
+                                <span className="text-ink-soft">→</span>
+                                <span className="font-bold text-forest">
+                                  &ldquo;{item.professionalPhrase}&rdquo;
+                                </span>
+                              </div>
+                              <p className="text-[11px] text-ink-soft">{item.contextTip}</p>
+                            </div>
+                          ))}
+                        </div>
+                      </div>
+                    )}
+
+                    {/* Mistakes & What You Should Have Said */}
+                    {currentEvaluation.languageCoaching.answerMistakes.length > 0 && (
+                      <div className="space-y-2">
+                        <p className="text-xs font-bold text-ink">
+                          Kesalahan Jawaban &amp; Seharusnya Jawab Apa
+                        </p>
+                        <div className="grid gap-2">
+                          {currentEvaluation.languageCoaching.answerMistakes.map((item, idx) => (
+                            <div
+                              key={idx}
+                              className="rounded-lg border border-amber-200 bg-amber-50/40 p-3 text-xs space-y-1"
+                            >
+                              <p className="font-semibold text-amber-950">
+                                <span className="text-rose-700">Kurang tepat:</span> {item.mistake}
+                              </p>
+                              <p className="text-emerald-950">
+                                <span className="font-semibold text-emerald-700">Seharusnya:</span>{" "}
+                                {item.betterApproach}
+                              </p>
+                            </div>
+                          ))}
+                        </div>
+                      </div>
+                    )}
+
+                    {/* Polished Rewrite of User's Own Answer + Audio */}
+                    {currentEvaluation.languageCoaching.polishedUserAnswer && (
+                      <div className="rounded-lg border border-forest/30 bg-paper-raised p-3.5 space-y-2">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <span className="text-xs font-bold text-forest flex items-center gap-1.5">
+                            <Sparkles className="h-3.5 w-3.5" />
+                            Versi Sempurna dari Jawabanmu (Siap Diucapkan)
+                          </span>
+                          {speechOutputSupported && (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                speakText(
+                                  currentEvaluation.languageCoaching?.polishedUserAnswer || ""
+                                )
+                              }
+                              className="inline-flex items-center gap-1.5 rounded-full border border-forest/30 bg-forest-tint/40 px-3 py-1 text-[11px] font-semibold text-forest hover:bg-forest-tint"
+                            >
+                              <VolumeIcon className="h-3.5 w-3.5" />
+                              <span>Dengarkan Contoh Pengucapan</span>
+                            </button>
+                          )}
+                        </div>
+                        <p className="text-xs leading-relaxed text-ink">
+                          &ldquo;{currentEvaluation.languageCoaching.polishedUserAnswer}&rdquo;
+                        </p>
+                      </div>
+                    )}
+                  </div>
+                )}
+
                 {/* STAR Rubric Breakdown */}
                 <div>
                   <h4 className="text-xs font-bold text-ink uppercase tracking-wider mb-2">
@@ -2391,11 +2572,10 @@ export function InterviewPage() {
                     ].map((s) => (
                       <div
                         key={s.key}
-                        className={`rounded-lg border p-3 ${
-                          s.data.present
-                            ? "border-emerald-200 bg-emerald-50/40 text-emerald-950"
-                            : "border-amber-200 bg-amber-50/40 text-amber-950"
-                        }`}
+                        className={`rounded-lg border p-3 ${s.data.present
+                          ? "border-emerald-200 bg-emerald-50/40 text-emerald-950"
+                          : "border-amber-200 bg-amber-50/40 text-amber-950"
+                          }`}
                       >
                         <div className="flex items-center gap-1.5 font-bold text-xs">
                           {s.data.present ? (
@@ -2709,6 +2889,81 @@ export function InterviewPage() {
               </p>
             </div>
 
+            {/* Session-wide English Grammar & Phrasing Summary */}
+            {sessionSummary.languageCoaching.hasData && (
+              <div className="rounded-xl border border-line bg-paper p-5 space-y-4">
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <h3 className="font-serif text-lg font-bold text-ink flex items-center gap-2">
+                    <Languages className="h-5 w-5 text-forest" />
+                    Rangkuman Grammar, Pilihan Kata &amp; Perbaikan
+                  </h3>
+                  <div className="flex flex-wrap gap-2 text-xs font-bold">
+                    <span className="rounded-lg border border-line bg-paper-raised px-3 py-1">
+                      Grammar: <span className="text-forest">{sessionSummary.languageCoaching.grammarAvg}/100</span>
+                    </span>
+                    <span className="rounded-lg border border-line bg-paper-raised px-3 py-1">
+                      Vocabulary: <span className="text-forest">{sessionSummary.languageCoaching.vocabularyAvg}/100</span>
+                    </span>
+                    <span className="rounded-lg border border-line bg-paper-raised px-3 py-1">
+                      Fluency: <span className="text-forest">{sessionSummary.languageCoaching.fluencyAvg}/100</span>
+                    </span>
+                  </div>
+                </div>
+
+                {sessionSummary.languageCoaching.grammarCorrections.length > 0 && (
+                  <div className="space-y-2">
+                    <p className="text-xs font-bold uppercase tracking-wider text-ink-soft">
+                      Daftar Grammar yang Perlu Diperbaiki
+                    </p>
+                    <div className="grid gap-2 md:grid-cols-2">
+                      {sessionSummary.languageCoaching.grammarCorrections.map((g, i) => (
+                        <div key={i} className="rounded-lg border border-line bg-paper-raised p-3 text-xs space-y-1">
+                          <p className="text-rose-800 line-through">{g.original}</p>
+                          <p className="font-semibold text-emerald-800">→ {g.corrected}</p>
+                          <p className="text-[11px] text-ink-soft">{g.explanation}</p>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
+
+                {sessionSummary.languageCoaching.vocabularyUpgrades.length > 0 && (
+                  <div className="space-y-2">
+                    <p className="text-xs font-bold uppercase tracking-wider text-ink-soft">
+                      Upgrade Pilihan Kata (Word Choice)
+                    </p>
+                    <div className="grid gap-2 md:grid-cols-2">
+                      {sessionSummary.languageCoaching.vocabularyUpgrades.map((v, i) => (
+                        <div key={i} className="rounded-lg border border-line bg-paper-raised p-3 text-xs space-y-1">
+                          <p>
+                            <span className="text-ink-soft">&ldquo;{v.casualPhrase}&rdquo;</span> →{" "}
+                            <span className="font-bold text-forest">&ldquo;{v.professionalPhrase}&rdquo;</span>
+                          </p>
+                          <p className="text-[11px] text-ink-soft">{v.contextTip}</p>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
+
+                {sessionSummary.languageCoaching.answerMistakes.length > 0 && (
+                  <div className="space-y-2">
+                    <p className="text-xs font-bold uppercase tracking-wider text-ink-soft">
+                      Poin Kesalahan &amp; Jawaban yang Tepat
+                    </p>
+                    <div className="grid gap-2">
+                      {sessionSummary.languageCoaching.answerMistakes.map((m, i) => (
+                        <div key={i} className="rounded-lg border border-amber-200 bg-amber-50/40 p-3 text-xs space-y-1">
+                          <p className="text-amber-950"><b>Kurang tepat:</b> {m.mistake}</p>
+                          <p className="text-emerald-950"><b>Seharusnya:</b> {m.betterApproach}</p>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
+              </div>
+            )}
+
             {/* Detailed Questions & Audio Replay Summary */}
             <div className="space-y-4">
               <h3 className="font-serif text-lg font-bold text-ink">
@@ -2722,13 +2977,12 @@ export function InterviewPage() {
                         Q{idx + 1}: {item.question.question}
                       </span>
                       <span
-                        className={`shrink-0 rounded px-2 py-0.5 text-xs font-bold ${
-                          item.evaluation.score >= 80
-                            ? "bg-emerald-100 text-emerald-800"
-                            : item.evaluation.score >= 60
-                              ? "bg-amber-100 text-amber-800"
-                              : "bg-rose-100 text-rose-800"
-                        }`}
+                        className={`shrink-0 rounded px-2 py-0.5 text-xs font-bold ${item.evaluation.score >= 80
+                          ? "bg-emerald-100 text-emerald-800"
+                          : item.evaluation.score >= 60
+                            ? "bg-amber-100 text-amber-800"
+                            : "bg-rose-100 text-rose-800"
+                          }`}
                       >
                         Skor: {item.evaluation.score}/100
                       </span>

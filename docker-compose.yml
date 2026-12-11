@@ -45,6 +45,7 @@ services:
       FRONTEND_URL: ${FRONTEND_URL:-http://localhost:5173}
       TRUST_PROXY_HOPS: ${TRUST_PROXY_HOPS:-1}
       DATABASE_URL: postgresql://${POSTGRES_USER:-cvoptimizer}:${POSTGRES_PASSWORD:-cvoptimizer}@db:5432/${POSTGRES_DB:-cv_optimizer}?schema=public
+      DIRECT_URL: postgresql://${POSTGRES_USER:-cvoptimizer}:${POSTGRES_PASSWORD:-cvoptimizer}@db:5432/${POSTGRES_DB:-cv_optimizer}?schema=public
       REDIS_URL: redis://redis:6379
       JWT_SECRET: ${JWT_SECRET:?JWT_SECRET is required; set a unique value of at least 32 characters in .env}
       AI_JOB_ENCRYPTION_KEY: ${AI_JOB_ENCRYPTION_KEY:?AI_JOB_ENCRYPTION_KEY is required; set a random base64-encoded 32-byte key in .env}
@@ -88,6 +89,7 @@ services:
     environment:
       NODE_ENV: ${NODE_ENV:-production}
       DATABASE_URL: postgresql://${POSTGRES_USER:-cvoptimizer}:${POSTGRES_PASSWORD:-cvoptimizer}@db:5432/${POSTGRES_DB:-cv_optimizer}?schema=public
+      DIRECT_URL: postgresql://${POSTGRES_USER:-cvoptimizer}:${POSTGRES_PASSWORD:-cvoptimizer}@db:5432/${POSTGRES_DB:-cv_optimizer}?schema=public
       REDIS_URL: redis://redis:6379
       AI_JOB_ENCRYPTION_KEY: ${AI_JOB_ENCRYPTION_KEY:?AI_JOB_ENCRYPTION_KEY is required; set a random base64-encoded 32-byte key in .env}
       AI_MONTHLY_QUOTA: ${AI_MONTHLY_QUOTA:-10}

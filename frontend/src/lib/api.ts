@@ -986,6 +986,33 @@ export interface InterviewPersonalityProfile {
   personalitySummary: string;
 }
 
+export interface InterviewGrammarCorrection {
+  original: string;
+  corrected: string;
+  explanation: string;
+}
+
+export interface InterviewVocabularyUpgrade {
+  casualPhrase: string;
+  professionalPhrase: string;
+  contextTip: string;
+}
+
+export interface InterviewAnswerMistake {
+  mistake: string;
+  betterApproach: string;
+}
+
+export interface InterviewLanguageCoaching {
+  grammarScore: number;
+  vocabularyScore: number;
+  fluencyScore: number;
+  grammarCorrections: InterviewGrammarCorrection[];
+  vocabularyUpgrades: InterviewVocabularyUpgrade[];
+  answerMistakes: InterviewAnswerMistake[];
+  polishedUserAnswer: string;
+}
+
 export interface InterviewEvaluation {
   score: number;
   transcript?: string;
@@ -1002,6 +1029,7 @@ export interface InterviewEvaluation {
     recommendation: "strongly_promising" | "promising" | "needs_practice" | "not_ready";
   };
   personalityProfile?: InterviewPersonalityProfile;
+  languageCoaching?: InterviewLanguageCoaching;
   starRubric: {
     situation: { present: boolean; note: string };
     task: { present: boolean; note: string };
