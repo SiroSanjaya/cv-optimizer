@@ -4,11 +4,10 @@ import fs from "fs";
 import os from "os";
 import { Errors } from "../utils/AppError";
 
-// Filesystem Vercel read-only kecuali folder temp
-const UPLOAD_DIR = path.resolve(
-  process.cwd(),
-  process.env.UPLOAD_TMP_DIR || (process.env.VERCEL ? os.tmpdir() : "tmp_uploads")
-);
+// di Vercel cuma folder temp yang bisa ditulis, jadi UPLOAD_TMP_DIR diabaikan
+const UPLOAD_DIR = process.env.VERCEL
+  ? os.tmpdir()
+  : path.resolve(process.cwd(), process.env.UPLOAD_TMP_DIR || "tmp_uploads");
 
 if (!fs.existsSync(UPLOAD_DIR)) {
   fs.mkdirSync(UPLOAD_DIR, { recursive: true });
