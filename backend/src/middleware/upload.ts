@@ -1,11 +1,13 @@
 import multer from "multer";
 import path from "path";
 import fs from "fs";
+import os from "os";
 import { Errors } from "../utils/AppError";
 
+// Filesystem Vercel read-only kecuali folder temp
 const UPLOAD_DIR = path.resolve(
   process.cwd(),
-  process.env.UPLOAD_TMP_DIR || "tmp_uploads"
+  process.env.UPLOAD_TMP_DIR || (process.env.VERCEL ? os.tmpdir() : "tmp_uploads")
 );
 
 if (!fs.existsSync(UPLOAD_DIR)) {

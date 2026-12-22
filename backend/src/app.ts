@@ -1,4 +1,5 @@
 import express from "express";
+import type { IncomingMessage, ServerResponse } from "http";
 import cors from "cors";
 import cookieParser from "cookie-parser";
 import cvRoutes from "./routes/cv.routes";
@@ -74,4 +75,12 @@ export function createApp() {
   app.use(errorHandler);
 
   return app;
+}
+
+// Vercel memakai file ini sebagai entrypoint (bukan server.ts), jadi butuh default export
+let vercelApp: ReturnType<typeof createApp> | undefined;
+
+export default function handler(req: IncomingMessage, res: ServerResponse) {
+  vercelApp ??= createApp();
+  vercelApp(req, res);
 }
