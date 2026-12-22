@@ -10,3 +10,6 @@ tmp_uploads/
 backend/tmp_uploads/
 frontend/dist/
 backend/dist/
+
+# Expo local development state
+.expo/
