@@ -58,8 +58,9 @@ is turn-based practice, not live streaming or proctoring.
 
 ## Product preview
 
-The interface is primarily Indonesian. English-language support is partial.
-Screenshots can be added here as the public demo and its test data are finalized.
+Deployment URL: [cv-optimizer-jet.vercel.app](https://cv-optimizer-jet.vercel.app).
+
+The interface is primarily Indonesian; English-language support is partial. This repository does not currently include product screenshots. Capture screenshots from the running application with synthetic data before adding them here.
 
 ## Project highlights
 
