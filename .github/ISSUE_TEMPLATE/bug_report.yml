@@ -1,0 +1,50 @@
+name: Bug report
+description: Report a reproducible defect
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: "Please remove credentials, personal data, and other sensitive information from all examples and logs."
+  - type: textarea
+    id: summary
+    attributes:
+      label: Problem
+      description: What happened?
+      placeholder: Describe the defect clearly.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      description: Provide the smallest reproducible sequence.
+      placeholder: |
+        1. Start the application...
+        2. Navigate to...
+        3. Perform...
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected behavior
+    validations:
+      required: true
+  - type: textarea
+    id: actual
+    attributes:
+      label: Actual behavior
+    validations:
+      required: true
+  - type: input
+    id: environment
+    attributes:
+      label: Environment
+      description: Runtime, OS, browser, application version, or commit SHA.
+      placeholder: "Node.js 22, Windows 11, Chrome"
+  - type: textarea
+    id: evidence
+    attributes:
+      label: Logs or screenshots
+      description: Include sanitized logs or screenshots where useful. Never paste secrets or personal data.
