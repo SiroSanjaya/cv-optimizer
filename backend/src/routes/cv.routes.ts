@@ -9,6 +9,7 @@ import {
   downloadCvPdf,
   downloadCoverLetterPdf,
 } from "../controllers/cv.controller";
+import { listWritingScenarios, submitWriting } from "../controllers/englishWriting.controller";
 
 const router = Router();
 
@@ -21,5 +22,7 @@ router.post("/interview/evaluate", requireAuth, aiSubmitRateLimiter, submitAiTas
 router.post("/pdf", requireAuth, downloadCvPdf);
 router.post("/cover-letter/pdf", requireAuth, downloadCoverLetterPdf);
 router.post("/docx", requireAuth, downloadCvDocx);
+router.get("/english/scenarios", requireAuth, listWritingScenarios);
+router.post("/english/writing", requireAuth, aiSubmitRateLimiter, submitWriting);
 
 export default router;

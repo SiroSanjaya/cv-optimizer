@@ -3,6 +3,7 @@ import { Flame, Heart, Star, Volume2, X } from "lucide-react";
 import { Header } from "../components/Header";
 import { useAuth } from "../context/AuthContextValue";
 import { getApplications, getSavedJobs } from "../lib/api";
+import { WritingPractice } from "../components/WritingPractice";
 import type { EnglishLevel, EnglishTrack, Exercise } from "../data/englishLessons";
 import {
   MAX_HEARTS, buildLesson, completeLesson, loadProgress, matchTracks, saveProgress, shuffle,
@@ -171,6 +172,8 @@ export function EnglishPage() {
             ))}
           </div>
         )}
+
+        {!track && <WritingPractice />}
 
         {track && !finished && (
           <>
