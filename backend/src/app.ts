@@ -12,7 +12,7 @@ import feedbackRoutes from "./routes/feedback.routes";
 import aiJobsRoutes from "./routes/aiJobs.routes";
 import careerDevelopmentRoutes from "./routes/careerDevelopment.routes";
 import adminRoutes from "./routes/admin.routes";
-import { apiRateLimiter } from "./middleware/rateLimiter";
+import { aiPollRateLimiter, apiRateLimiter } from "./middleware/rateLimiter";
 import { errorHandler, notFoundHandler } from "./middleware/errorHandler";
 import { prisma } from "./utils/prisma";
 import { getRedisClient } from "./utils/redis";
@@ -58,6 +58,7 @@ export function createApp() {
   });
 
   app.use(apiRateLimiter);
+  app.use(aiPollRateLimiter);
 
   // Mount feature routes
   app.use("/api/ai/jobs", aiJobsRoutes);

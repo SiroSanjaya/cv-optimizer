@@ -5,7 +5,7 @@ const ACCEPTED_TYPES = [
   "application/pdf",
   "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
 ];
-const MAX_SIZE_BYTES = 5 * 1024 * 1024;
+const MAX_SIZE_BYTES = 4 * 1024 * 1024;
 
 interface FileUploadProps {
   file: File | null;
@@ -26,7 +26,7 @@ export function FileUpload({ file, onChange, error }: FileUploadProps) {
         return;
       }
       if (candidate.size > MAX_SIZE_BYTES) {
-        setLocalError("File is too large. Maximum size is 5MB.");
+        setLocalError("File is too large. Maximum size is 4MB.");
         return;
       }
       setLocalError(null);
@@ -71,7 +71,7 @@ export function FileUpload({ file, onChange, error }: FileUploadProps) {
             Drag & drop your CV here, or click to browse
           </p>
           <p className="mt-1 text-xs text-ink-soft">
-            PDF or DOCX, up to 5MB
+            PDF or DOCX, up to 4MB
           </p>
           <input
             ref={inputRef}

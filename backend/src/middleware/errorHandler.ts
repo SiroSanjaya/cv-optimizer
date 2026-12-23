@@ -15,13 +15,10 @@ export function notFoundHandler(_req: Request, res: Response) {
 // eslint-disable-next-line @typescript-eslint/no-unused-vars
 export function errorHandler(
   err: unknown,
-  req: Request,
+  _req: Request,
   res: Response,
   _next: NextFunction
 ) {
-  // sementara, hapus setelah masalah login beres
-  console.error("LOGIN_DEBUG", req.method, req.path, err);
-
   if (err instanceof multer.MulterError) {
     const mapped =
       err.code === "LIMIT_FILE_SIZE"

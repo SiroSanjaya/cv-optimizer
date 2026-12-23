@@ -75,14 +75,6 @@ export async function googleLoginWithToken(
 
     const googleClientId = process.env.GOOGLE_CLIENT_ID?.trim();
 
-    // sementara, hapus setelah login beres
-    console.log("ENV_DEBUG", {
-      hasGoogle: Boolean(googleClientId),
-      project: process.env.VERCEL_PROJECT_PRODUCTION_URL,
-      env: process.env.VERCEL_ENV,
-      keys: Object.keys(process.env).filter((k) => k.includes("GOOGLE")),
-    });
-
     if (!googleClientId) {
       throw Errors.internal("Google sign-in is not configured.");
     }
