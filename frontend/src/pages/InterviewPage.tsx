@@ -36,13 +36,9 @@ import {
   Mic,
   MicOff,
   VolumeX,
-  CheckCircle2,
-  AlertTriangle,
   ArrowRight,
   RotateCcw,
-  Award,
   ChevronRight,
-  Check,
   BrainCircuit,
   MessageSquare,
   Eye,
@@ -57,7 +53,6 @@ import {
   Briefcase,
   ShieldCheck,
   UserCheck,
-  Activity,
   Gauge,
 } from "lucide-react";
 
@@ -213,8 +208,8 @@ export function InterviewPage() {
     Array.from({ length: WAVEFORM_BAR_COUNT }, () => 12)
   );
   const [autoSubmitCountdown, setAutoSubmitCountdown] = useState<number | null>(null);
-  const [deliveryMetrics, setDeliveryMetrics] = useState<AnswerDeliveryMetrics | null>(null);
-  const [deliveryWarning, setDeliveryWarning] = useState<string | null>(null);
+  const [, setDeliveryMetrics] = useState<AnswerDeliveryMetrics | null>(null);
+  const [, setDeliveryWarning] = useState<string | null>(null);
 
   // Mode layar penuh: sesi dijeda kalau peserta keluar
   const [isPaused, setIsPaused] = useState(false);
@@ -2400,400 +2395,20 @@ export function InterviewPage() {
               </div>
             )}
 
-            {/* Real-Time Evaluation Result Card */}
+            {/* Nilai disimpan dulu, baru ditampilkan setelah interview selesai */}
             {currentEvaluation && (
-              <div className="rounded-2xl border-2 border-forest/30 bg-paper-raised p-6 shadow-md space-y-6">
-                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 border-b border-line pb-4">
-                  <div className="flex items-start gap-3.5">
-                    <div className="flex h-12 w-12 shrink-0 items-center justify-center rounded-xl bg-forest text-white font-serif text-xl font-bold shadow-sm">
-                      {currentEvaluation.score}
-                    </div>
-                    <div>
-                      <div className="flex flex-wrap items-center gap-2">
-                        <h3 className="font-serif text-lg font-bold text-ink">
-                          Evaluasi Jawaban AI
-                        </h3>
-                        <span
-                          className={`rounded-full px-2.5 py-0.5 text-[10px] font-bold ${currentEvaluation.score >= 80
-                            ? "bg-emerald-100 text-emerald-800"
-                            : currentEvaluation.score >= 60
-                              ? "bg-amber-100 text-amber-800"
-                              : "bg-rose-100 text-rose-800"
-                            }`}
-                        >
-                          {currentEvaluation.score >= 80
-                            ? "Sangat Kuat"
-                            : currentEvaluation.score >= 60
-                              ? "Cukup Baik"
-                              : "Perlu Peningkatan"}
-                        </span>
-                      </div>
-                      <p className="text-xs text-ink-soft">
-                        Skor jawaban &amp; penyampaian untuk giliran ini.
-                      </p>
-                    </div>
-                  </div>
-
-                  <button
-                    type="button"
-                    onClick={handleContinueInterview}
-                    className="flex items-center justify-center gap-2 rounded-xl bg-forest px-5 py-2.5 text-xs font-bold text-white shadow-sm transition-all hover:bg-forest-dark cursor-pointer"
-                  >
-                    <span>
-                      {currentEvaluation.nextQuestion
-                        ? currentEvaluation.nextTurnType === "probe"
-                          ? "Lanjut Jawab Pendalaman"
-                          : "Lanjut Pertanyaan Berikutnya"
-                        : "Lihat Hasil Akhir & Kelulusan"}
-                    </span>
-                    <ArrowRight className="h-4 w-4" />
-                  </button>
-                </div>
-
-                {currentEvaluation.interviewerResponse && (
-                  <div className="flex items-start justify-between gap-3 rounded-xl border border-forest/20 bg-forest-tint/40 p-4">
-                    <div>
-                      <p className="text-[11px] font-bold uppercase tracking-wide text-forest">
-                        Tanggapan Pewawancara AI
-                      </p>
-                      <p className="mt-1 text-sm leading-relaxed text-ink">
-                        {currentEvaluation.interviewerResponse}
-                      </p>
-                    </div>
-                    {speechOutputSupported && (
-                      <button
-                        type="button"
-                        onClick={() => speakText(currentEvaluation.interviewerResponse || "")}
-                        aria-label="Dengarkan respons pewawancara"
-                        className="rounded-full p-2 text-forest hover:bg-white"
-                      >
-                        <VolumeIcon className="h-4 w-4" />
-                      </button>
-                    )}
-                  </div>
-                )}
-
-                {/* Audio playback + Voice delivery metrics */}
-                {(recordingUrl || deliveryMetrics) && (
-                  <div className="grid gap-4 md:grid-cols-2">
-                    {recordingUrl && (
-                      <div className="rounded-xl border border-line bg-paper p-3.5">
-                        <p className="mb-2 text-xs font-semibold text-ink">
-                          Rekaman Jawabanmu · {formatDuration(Math.ceil(recordedDurationMs / 1000))}
-                        </p>
-                        <audio controls src={recordingUrl} className="w-full h-9" />
-                      </div>
-                    )}
-                    {deliveryMetrics && (
-                      <div className="rounded-xl border border-line bg-paper p-3.5 text-xs text-ink-soft">
-                        <p className="font-bold text-ink flex items-center gap-1.5">
-                          <Activity className="h-3.5 w-3.5 text-forest" />
-                          Analisis Penyampaian Suara
-                        </p>
-                        <div className="mt-2 grid grid-cols-2 gap-2">
-                          <span>Durasi: <b>{deliveryMetrics.durationSeconds} dtk</b></span>
-                          <span>Tempo: <b>{deliveryMetrics.wordsPerMinute ?? "—"} kata/mnt</b></span>
-                          <span>Kata pengisi: <b>{deliveryMetrics.fillerWords}</b></span>
-                          <span>Jeda &gt;0,6 dtk: <b>{deliveryMetrics.longPauses ?? "—"}</b></span>
-                        </div>
-                        {deliveryWarning && (
-                          <p className="mt-1.5 text-[11px] text-amber-800">{deliveryWarning}</p>
-                        )}
-                      </div>
-                    )}
-                  </div>
-                )}
-
-                {/* Personality snapshot for this turn */}
-                {currentEvaluation.personalityProfile && (
-                  <div className="rounded-xl border border-line bg-paper p-4">
-                    <div className="flex flex-wrap items-center justify-between gap-2 mb-2">
-                      <span className="text-xs font-bold uppercase tracking-wider text-ink flex items-center gap-1.5">
-                        <UserCheck className="h-3.5 w-3.5 text-forest" />
-                        Sinyal Kepribadian &amp; Gaya Kerja Teramati
-                      </span>
-                      <div className="flex flex-wrap gap-1.5">
-                        {currentEvaluation.personalityProfile.observedTraits.map((trait, i) => (
-                          <span
-                            key={i}
-                            className="rounded-full bg-forest-tint px-2.5 py-0.5 text-[11px] font-semibold text-forest"
-                          >
-                            {trait}
-                          </span>
-                        ))}
-                      </div>
-                    </div>
-                    <p className="text-xs leading-relaxed text-ink-soft">
-                      {currentEvaluation.personalityProfile.personalitySummary}
-                    </p>
-                  </div>
-                )}
-
-                {/* Language, Grammar & Answer Correction Coach */}
-                {currentEvaluation.languageCoaching && (
-                  <div className="rounded-xl border border-forest/25 bg-forest-tint/20 p-5 space-y-4">
-                    <div className="flex flex-wrap items-center justify-between gap-3">
-                      <div>
-                        <h4 className="text-xs font-bold uppercase tracking-wider text-forest flex items-center gap-1.5">
-                          <Languages className="h-4 w-4" />
-                          <span>
-                            {language === "en"
-                              ? "English Grammar, Word Choice & Answer Coach"
-                              : "Pelatih Bahasa, Pilihan Kata & Perbaikan Jawaban"}
-                          </span>
-                        </h4>
-                        <p className="mt-0.5 text-[11px] text-ink-soft">
-                          Koreksi kalimat, pilihan kata yang lebih profesional, kesalahan isi, dan versi fluent dari jawabanmu.
-                        </p>
-                      </div>
-                      <div className="flex flex-wrap items-center gap-2 text-[11px] font-bold">
-                        <span className="rounded-lg border border-line bg-paper-raised px-2.5 py-1 text-ink">
-                          Grammar: <span className="text-forest">{currentEvaluation.languageCoaching.grammarScore}</span>
-                        </span>
-                        <span className="rounded-lg border border-line bg-paper-raised px-2.5 py-1 text-ink">
-                          Vocab: <span className="text-forest">{currentEvaluation.languageCoaching.vocabularyScore}</span>
-                        </span>
-                        <span className="rounded-lg border border-line bg-paper-raised px-2.5 py-1 text-ink">
-                          Fluency: <span className="text-forest">{currentEvaluation.languageCoaching.fluencyScore}</span>
-                        </span>
-                      </div>
-                    </div>
-
-                    {/* Grammar Corrections */}
-                    {currentEvaluation.languageCoaching.grammarCorrections.length > 0 && (
-                      <div className="space-y-2">
-                        <p className="text-xs font-bold text-ink">
-                          Perbaikan Grammar &amp; Struktur Kalimat
-                        </p>
-                        <div className="grid gap-2">
-                          {currentEvaluation.languageCoaching.grammarCorrections.map((item, idx) => (
-                            <div
-                              key={idx}
-                              className="rounded-lg border border-line bg-paper-raised p-3 text-xs space-y-1"
-                            >
-                              <div className="flex flex-wrap items-center gap-2">
-                                <span className="rounded bg-rose-50 px-2 py-0.5 text-rose-800 line-through">
-                                  {item.original}
-                                </span>
-                                <span className="text-ink-soft">→</span>
-                                <span className="rounded bg-emerald-50 px-2 py-0.5 font-semibold text-emerald-800">
-                                  {item.corrected}
-                                </span>
-                              </div>
-                              <p className="text-[11px] text-ink-soft">{item.explanation}</p>
-                            </div>
-                          ))}
-                        </div>
-                      </div>
-                    )}
-
-                    {/* Vocabulary / Word Choice Upgrades */}
-                    {currentEvaluation.languageCoaching.vocabularyUpgrades.length > 0 && (
-                      <div className="space-y-2">
-                        <p className="text-xs font-bold text-ink">
-                          Pilihan Kata &amp; Frasa Lebih Profesional
-                        </p>
-                        <div className="grid gap-2 sm:grid-cols-2">
-                          {currentEvaluation.languageCoaching.vocabularyUpgrades.map((item, idx) => (
-                            <div
-                              key={idx}
-                              className="rounded-lg border border-line bg-paper-raised p-3 text-xs space-y-1"
-                            >
-                              <div className="flex flex-wrap items-center gap-1.5">
-                                <span className="text-ink-soft">&ldquo;{item.casualPhrase}&rdquo;</span>
-                                <span className="text-ink-soft">→</span>
-                                <span className="font-bold text-forest">
-                                  &ldquo;{item.professionalPhrase}&rdquo;
-                                </span>
-                              </div>
-                              <p className="text-[11px] text-ink-soft">{item.contextTip}</p>
-                            </div>
-                          ))}
-                        </div>
-                      </div>
-                    )}
-
-                    {/* Mistakes & What You Should Have Said */}
-                    {currentEvaluation.languageCoaching.answerMistakes.length > 0 && (
-                      <div className="space-y-2">
-                        <p className="text-xs font-bold text-ink">
-                          Kesalahan Jawaban &amp; Seharusnya Jawab Apa
-                        </p>
-                        <div className="grid gap-2">
-                          {currentEvaluation.languageCoaching.answerMistakes.map((item, idx) => (
-                            <div
-                              key={idx}
-                              className="rounded-lg border border-amber-200 bg-amber-50/40 p-3 text-xs space-y-1"
-                            >
-                              <p className="font-semibold text-amber-950">
-                                <span className="text-rose-700">Kurang tepat:</span> {item.mistake}
-                              </p>
-                              <p className="text-emerald-950">
-                                <span className="font-semibold text-emerald-700">Seharusnya:</span>{" "}
-                                {item.betterApproach}
-                              </p>
-                            </div>
-                          ))}
-                        </div>
-                      </div>
-                    )}
-
-                    {/* Polished Rewrite of User's Own Answer + Audio */}
-                    {currentEvaluation.languageCoaching.polishedUserAnswer && (
-                      <div className="rounded-lg border border-forest/30 bg-paper-raised p-3.5 space-y-2">
-                        <div className="flex flex-wrap items-center justify-between gap-2">
-                          <span className="text-xs font-bold text-forest flex items-center gap-1.5">
-                            <Sparkles className="h-3.5 w-3.5" />
-                            Versi Sempurna dari Jawabanmu (Siap Diucapkan)
-                          </span>
-                          {speechOutputSupported && (
-                            <button
-                              type="button"
-                              onClick={() =>
-                                speakText(
-                                  currentEvaluation.languageCoaching?.polishedUserAnswer || ""
-                                )
-                              }
-                              className="inline-flex items-center gap-1.5 rounded-full border border-forest/30 bg-forest-tint/40 px-3 py-1 text-[11px] font-semibold text-forest hover:bg-forest-tint"
-                            >
-                              <VolumeIcon className="h-3.5 w-3.5" />
-                              <span>Dengarkan Contoh Pengucapan</span>
-                            </button>
-                          )}
-                        </div>
-                        <p className="text-xs leading-relaxed text-ink">
-                          &ldquo;{currentEvaluation.languageCoaching.polishedUserAnswer}&rdquo;
-                        </p>
-                      </div>
-                    )}
-                  </div>
-                )}
-
-                {/* STAR Rubric Breakdown */}
-                <div>
-                  <h4 className="text-xs font-bold text-ink uppercase tracking-wider mb-2">
-                    Checklist Metode STAR
-                  </h4>
-                  <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
-                    {[
-                      { key: "situation", label: "Situation (S)", data: currentEvaluation.starRubric.situation },
-                      { key: "task", label: "Task (T)", data: currentEvaluation.starRubric.task },
-                      { key: "action", label: "Action (A)", data: currentEvaluation.starRubric.action },
-                      { key: "result", label: "Result (R)", data: currentEvaluation.starRubric.result },
-                    ].map((s) => (
-                      <div
-                        key={s.key}
-                        className={`rounded-lg border p-3 ${s.data.present
-                          ? "border-emerald-200 bg-emerald-50/40 text-emerald-950"
-                          : "border-amber-200 bg-amber-50/40 text-amber-950"
-                          }`}
-                      >
-                        <div className="flex items-center gap-1.5 font-bold text-xs">
-                          {s.data.present ? (
-                            <CheckCircle2 className="h-3.5 w-3.5 text-emerald-600" />
-                          ) : (
-                            <AlertTriangle className="h-3.5 w-3.5 text-amber-600" />
-                          )}
-                          <span>{s.label}</span>
-                        </div>
-                        <p className="mt-1 text-[11px] leading-relaxed text-ink-soft">
-                          {s.data.note}
-                        </p>
-                      </div>
-                    ))}
-                  </div>
-                </div>
-
-                {/* Keywords */}
-                <div className="grid md:grid-cols-2 gap-4">
-                  <div className="rounded-xl border border-line bg-paper p-4">
-                    <span className="text-xs font-bold text-ink flex items-center gap-1.5 mb-2">
-                      <Check className="h-3.5 w-3.5 text-emerald-600" />
-                      Konsep / Keywords yang Berhasil Disebutkan:
-                    </span>
-                    <div className="flex flex-wrap gap-1.5">
-                      {currentEvaluation.matchedKeywords.length > 0 ? (
-                        currentEvaluation.matchedKeywords.map((kw, i) => (
-                          <span
-                            key={i}
-                            className="rounded bg-emerald-100/80 px-2 py-0.5 text-[11px] font-semibold text-emerald-800"
-                          >
-                            {kw}
-                          </span>
-                        ))
-                      ) : (
-                        <span className="text-xs text-ink-soft italic">
-                          Belum ada keyword teknis spesifik
-                        </span>
-                      )}
-                    </div>
-                  </div>
-
-                  <div className="rounded-xl border border-line bg-paper p-4">
-                    <span className="text-xs font-bold text-ink flex items-center gap-1.5 mb-2">
-                      <AlertTriangle className="h-3.5 w-3.5 text-amber-600" />
-                      Keywords yang Terlewat:
-                    </span>
-                    <div className="flex flex-wrap gap-1.5">
-                      {currentEvaluation.missingKeywords.length > 0 ? (
-                        currentEvaluation.missingKeywords.map((kw, i) => (
-                          <span
-                            key={i}
-                            className="rounded bg-amber-100/80 px-2 py-0.5 text-[11px] font-semibold text-amber-800"
-                          >
-                            {kw}
-                          </span>
-                        ))
-                      ) : (
-                        <span className="text-xs text-emerald-700 font-semibold">
-                          Lengkap! Tidak ada keyword krusial yang terlewat.
-                        </span>
-                      )}
-                    </div>
-                  </div>
-                </div>
-
-                {/* Strengths & Improvements */}
-                <div className="grid md:grid-cols-2 gap-4">
-                  <div className="space-y-1.5">
-                    <span className="text-xs font-bold text-emerald-800 uppercase tracking-wider">
-                      Kelebihan Jawaban:
-                    </span>
-                    <ul className="space-y-1 text-xs text-ink">
-                      {currentEvaluation.strengths.map((str, i) => (
-                        <li key={i} className="flex items-start gap-1.5">
-                          <span className="text-emerald-600 font-bold">•</span>
-                          <span>{str}</span>
-                        </li>
-                      ))}
-                    </ul>
-                  </div>
-
-                  <div className="space-y-1.5">
-                    <span className="text-xs font-bold text-amber-800 uppercase tracking-wider">
-                      Area Peningkatan:
-                    </span>
-                    <ul className="space-y-1 text-xs text-ink">
-                      {currentEvaluation.improvements.map((imp, i) => (
-                        <li key={i} className="flex items-start gap-1.5">
-                          <span className="text-amber-600 font-bold">•</span>
-                          <span>{imp}</span>
-                        </li>
-                      ))}
-                    </ul>
-                  </div>
-                </div>
-
-                {/* Ideal Reference Answer */}
-                <div className="rounded-xl border border-forest/20 bg-forest-tint/30 p-4">
-                  <div className="flex items-center gap-1.5 text-xs font-bold text-forest mb-1.5">
-                    <Award className="h-4 w-4" />
-                    <span>Contoh Jawaban Referensi:</span>
-                  </div>
-                  <p className="text-xs text-ink leading-relaxed italic">
-                    &ldquo;{currentEvaluation.idealAnswer}&rdquo;
-                  </p>
-                </div>
+              <div className="rounded-2xl border border-line bg-paper-raised p-6 shadow-sm space-y-4">
+                <p className="text-sm leading-relaxed text-ink">
+                  {currentEvaluation.interviewerResponse || "Baik, terima kasih atas jawabannya."}
+                </p>
+                <button
+                  type="button"
+                  onClick={handleContinueInterview}
+                  className="flex items-center justify-center gap-2 rounded-xl bg-forest px-5 py-2.5 text-xs font-bold text-white hover:bg-forest-dark cursor-pointer"
+                >
+                  <span>{currentEvaluation.nextQuestion ? "Lanjut" : "Selesai & Lihat Hasil"}</span>
+                  <ArrowRight className="h-4 w-4" />
+                </button>
               </div>
             )}
           </div>
@@ -3107,6 +2722,43 @@ export function InterviewPage() {
                       <b>Saran Utama:</b>{" "}
                       {item.evaluation.improvements[0] || "Pertahankan akurasi penjelasan."}
                     </div>
+
+                    <details className="rounded-lg border border-line bg-paper-raised p-3 text-xs text-ink-soft">
+                      <summary className="cursor-pointer font-bold text-ink">Lihat detail lengkap</summary>
+                      {(() => {
+                        const ev = item.evaluation;
+                        const lc = ev.languageCoaching;
+                        const pp = ev.personalityProfile;
+                        const m = item.deliveryMetrics;
+                        const rows: [string, string[]][] = [
+                          ["Tanggapan pewawancara", [ev.interviewerResponse ?? ""]],
+                          ["Penyampaian suara", m ? [`Durasi ${m.durationSeconds} dtk, tempo ${m.wordsPerMinute ?? "—"} kata/mnt, kata pengisi ${m.fillerWords}, jeda panjang ${m.longPauses ?? "—"}`] : []],
+                          ["STAR", (["situation", "task", "action", "result"] as const).map((k) => `${k.toUpperCase()}: ${ev.starRubric[k].present ? "ada" : "belum ada"}. ${ev.starRubric[k].note}`)],
+                          ["Akurasi teknis", [`${ev.technicalAccuracy.score}/100. ${ev.technicalAccuracy.feedback}`]],
+                          ["Kata kunci tersebut", [ev.matchedKeywords.join(", ")]],
+                          ["Kata kunci belum tersebut", [ev.missingKeywords.join(", ")]],
+                          ["Kelebihan", ev.strengths],
+                          ["Saran perbaikan", ev.improvements],
+                          ["Gambaran kepribadian", pp ? [pp.personalitySummary, pp.observedTraits.join(", ")] : []],
+                          ["Skor bahasa", lc ? [`Grammar ${lc.grammarScore}, kosakata ${lc.vocabularyScore}, kelancaran ${lc.fluencyScore}`] : []],
+                          ["Koreksi grammar", lc?.grammarCorrections.map((c) => `${c.original} → ${c.corrected} (${c.explanation})`) ?? []],
+                          ["Pilihan kata", lc?.vocabularyUpgrades.map((v) => `${v.casualPhrase} → ${v.professionalPhrase} (${v.contextTip})`) ?? []],
+                          ["Kesalahan jawaban", lc?.answerMistakes.map((a) => `${a.mistake}. Lebih baik: ${a.betterApproach}`) ?? []],
+                          ["Versi jawaban yang dirapikan", [lc?.polishedUserAnswer ?? ""]],
+                          ["Contoh jawaban ideal", [ev.idealAnswer]],
+                        ];
+                        return rows.map(([title, lines]) =>
+                          lines.some(Boolean) ? (
+                            <div key={title} className="mt-3">
+                              <p className="font-bold text-ink">{title}</p>
+                              {lines.filter(Boolean).map((line, i) => (
+                                <p key={i} className="mt-1 leading-relaxed">{line}</p>
+                              ))}
+                            </div>
+                          ) : null
+                        );
+                      })()}
+                    </details>
 
                     {item.audioUrl && (
                       <div className="max-w-md rounded-lg border border-line bg-paper-raised p-3">
