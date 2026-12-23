@@ -1,13 +1,17 @@
 import { useEffect, useState } from "react";
 import { api } from "../lib/api";
+import { loadWriting, saveWriting, writingError } from "../lib/writingProgress";
 
-interface Scenario { id: string; title: string; type: string; brief: string }
-interface Feedback {
+interface Scenario { id: string; title: string; type: string; level: string; brief: string }
+export interface Feedback {
   score: number; grammar: number; tone: number; clarity: number; summary: string; improved: string;
   corrections: { original: string; corrected: string; explanation: string }[];
 }
 
-export function WritingPractice() {
+interface Props { userId: string; level: string; onPass: (xp: number) => void }
+
+export function WritingPractice({ userId, level, onPass }: Props) {
+  const [saved, setSaved] = useState(() => loadWriting(userId));
   const [scenarios, setScenarios] = useState<Scenario[]>([]);
   const [active, setActive] = useState<Scenario | null>(null);
   const [answer, setAnswer] = useState("");
@@ -22,16 +26,27 @@ export function WritingPractice() {
   }, []);
 
   const open = (scenario: Scenario | null) => {
-    setActive(scenario); setAnswer(""); setFeedback(null); setError("");
+    setActive(scenario); setError("");
+    const last = scenario ? saved[scenario.id] : undefined;
+    setAnswer(last?.answer ?? ""); setFeedback(last?.feedback ?? null);
   };
 
   const submit = async () => {
     setLoading(true); setError("");
     try {
       const res = await api.post<{ feedback: Feedback }>("/api/cv/english/writing", { scenarioId: active?.id, answer });
-      setFeedback(res.data.feedback);
-    } catch {
-      setError("Belum bisa dinilai. Kuota AI mungkin habis, coba lagi nanti.");
+      const result = res.data.feedback;
+      setFeedback(result);
+      if (!active) return;
+      const passedBefore = saved[active.id]?.passed ?? false;
+      const passed = result.score >= 60;
+      const next = { ...saved, [active.id]: { answer, feedback: result, passed: passed || passedBefore } };
+      setSaved(next);
+      saveWriting(userId, next);
+      // XP hanya sekali per skenario; streak tetap jalan kalau latihannya lulus
+      if (passed) onPass(passedBefore ? 0 : 20);
+    } catch (err) {
+      setError(writingError(err));
     } finally {
       setLoading(false);
     }
@@ -42,10 +57,12 @@ export function WritingPractice() {
       <h2 className="font-serif text-xl font-bold text-ink">Latihan Nulis Email & Chat</h2>
       {error && <p role="alert" className="text-sm text-rust">{error}</p>}
 
-      {!active && scenarios.map((s) => (
+      {!active && scenarios.filter((s) => s.level === level).map((s) => (
         <button key={s.id} type="button" onClick={() => open(s)} className="block w-full rounded-2xl border border-line bg-paper-raised p-4 text-left hover:border-forest">
           <span className="block font-bold text-ink">{s.title}</span>
-          <span className="block text-sm text-ink-soft">{s.type}</span>
+          <span className="block text-sm text-ink-soft">
+            {s.type}{saved[s.id] ? ` · skor terakhir ${saved[s.id].feedback.score}` : ""}
+          </span>
         </button>
       ))}
 

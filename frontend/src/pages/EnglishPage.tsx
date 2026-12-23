@@ -173,7 +173,18 @@ export function EnglishPage() {
           </div>
         )}
 
-        {!track && <WritingPractice />}
+        {!track && (
+          <WritingPractice
+            key={userId}
+            userId={userId}
+            level={level}
+            onPass={(xp) => {
+              const updated = completeLesson(loadProgress(userId), xp);
+              setProgress(updated);
+              saveProgress(userId, updated);
+            }}
+          />
+        )}
 
         {track && !finished && (
           <>

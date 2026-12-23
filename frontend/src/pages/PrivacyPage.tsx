@@ -55,6 +55,11 @@ export function PrivacyPage() {
             berlaku. Jangan unggah informasi yang tidak ingin diproses oleh layanan
             AI pihak ketiga.
           </p>
+          <p className="text-sm leading-relaxed text-ink-soft">
+            Tulisan pada latihan email dan chat bahasa Inggris juga dikirim ke Google
+            Gemini untuk dinilai. Tulisan dan hasil terakhir disimpan di browser
+            perangkatmu. Jangan masukkan data pribadi atau rahasia perusahaan.
+          </p>
         </section>
 
         <section className="mt-6 space-y-3">
