@@ -62,10 +62,10 @@ export function PrivacyPage() {
           <p className="text-sm leading-relaxed text-ink-soft">
             Jika kamu memilih mode suara, browser atau perangkat mengenali ucapan
             melalui fitur speech recognition yang tersedia. Pemrosesan audio oleh
-            browser dapat mengikuti kebijakan penyedia browser/perangkat. Aplikasi
-            menerima dan mengirim transkrip jawaban ke Google Gemini untuk evaluasi;
-            aplikasi tidak mengirim rekaman audio mentah ke Gemini. Periksa transkrip
-            sebelum mengirim dan hindari menyebut informasi sensitif.
+            browser dapat mengikuti kebijakan penyedia browser/perangkat. Jika opsi
+            rekam suara aktif, rekaman jawaban dikirim ke Google Gemini untuk
+            ditranskrip dan dievaluasi. Matikan opsi tersebut jika hanya ingin
+            mengirim teks, dan hindari menyebut informasi sensitif.
           </p>
         </section>
 

@@ -61,6 +61,8 @@ import {
   Gauge,
 } from "lucide-react";
 
+import { mergeSpeechSegments } from "../lib/speechTranscript";
+
 interface SpeechRecognitionResultLike {
   0: { transcript: string };
   isFinal?: boolean;
@@ -214,6 +216,12 @@ export function InterviewPage() {
   const [deliveryMetrics, setDeliveryMetrics] = useState<AnswerDeliveryMetrics | null>(null);
   const [deliveryWarning, setDeliveryWarning] = useState<string | null>(null);
 
+  // Mode layar penuh: sesi dijeda kalau peserta keluar
+  const [isPaused, setIsPaused] = useState(false);
+  const pausedRef = useRef(false);
+  const pausedAtRef = useRef<number | null>(null);
+  const transcriptEditedRef = useRef(false);
+
   // Refs for race-free audio lifecycle
   const recognitionRef = useRef<SpeechRecognitionLike | null>(null);
   const speechAnswerRef = useRef("");
@@ -235,6 +243,7 @@ export function InterviewPage() {
   const speechKeepAliveRef = useRef<number | null>(null);
   const handleSubmitAnswerRef = useRef<() => Promise<void>>(async () => { });
   const startRecordingRef = useRef<() => Promise<void>>(async () => { });
+  const attachRecognitionRef = useRef<() => void>(() => { });
 
   // Load voices & subscribe to voiceschanged
   useEffect(() => {
@@ -603,8 +612,94 @@ export function InterviewPage() {
     }, SILENCE_TRIGGER_MS);
   }, [autoSubmitOnSilence, clearAnswerSilenceTimer]);
 
+  const attachRecognition = useCallback(() => {
+    const SpeechRecognition = getSpeechRecognitionConstructor();
+    if (!SpeechRecognition || pausedRef.current) return;
+    const recognition = new SpeechRecognition();
+    recognition.lang = language === "id" ? "id-ID" : "en-US";
+    recognition.continuous = true;
+    const baseTranscript = speechAnswerRef.current.trim();
+    recognition.interimResults = true;
+
+    recognition.onresult = (event) => {
+      if (recognitionRef.current !== recognition) return;
+      const finals: string[] = [];
+      let interimTranscript = "";
+
+      for (let i = 0; i < event.results.length; i += 1) {
+        const result = event.results[i];
+        const text = result?.[0]?.transcript?.trim();
+        if (!text) continue;
+        if (result.isFinal) finals.push(text);
+        else interimTranscript = text;
+      }
+
+      speechAnswerRef.current = [baseTranscript, mergeSpeechSegments(finals)]
+        .filter(Boolean)
+        .join(" ");
+
+      const stableTranscript = speechAnswerRef.current.trim();
+      const preview = interimTranscript
+        ? [stableTranscript, interimTranscript].filter(Boolean).join(" ")
+        : stableTranscript;
+      setUserAnswer(preview);
+
+      scheduleSilenceAutoSubmit();
+    };
+
+    recognition.onerror = (event) => {
+      if (recognitionRef.current !== recognition) return;
+      recognitionRef.current = null;
+      // If MediaRecorder is running, keep recording audio! Gemini can transcribe it as fallback.
+      if (recorderRef.current && recorderRef.current.state !== "inactive") {
+        if (event.error === "not-allowed") {
+          void stopRecordingAndFinalize();
+          setSessionError(
+            language === "id"
+              ? "Izin mikrofon ditolak. Izinkan mikrofon di browser atau gunakan jawaban teks."
+              : "Microphone access denied. Allow mic access or switch to text."
+          );
+        }
+        return;
+      }
+      clearAnswerSilenceTimer();
+      setIsRecording(false);
+      if (event.error === "not-allowed") {
+        setSessionError(
+          language === "id"
+            ? "Izin mikrofon ditolak. Izinkan akses mikrofon di browser atau gunakan jawaban teks."
+            : "Microphone access denied. Allow mic access or use text."
+        );
+      }
+    };
+
+    recognition.onend = () => {
+      if (recognitionRef.current === recognition) {
+        recognitionRef.current = null;
+        // If user didn't stop manually and MediaRecorder isn't active, end recording state cleanly
+        if (!recorderRef.current || recorderRef.current.state === "inactive") {
+          clearAnswerSilenceTimer();
+          setIsRecording(false);
+        }
+      }
+    };
+
+    recognitionRef.current = recognition;
+    setUserAnswer(speechAnswerRef.current);
+    recognition.start();
+  }, [
+    clearAnswerSilenceTimer,
+    language,
+    scheduleSilenceAutoSubmit,
+    stopRecordingAndFinalize,
+  ]);
+
+  useEffect(() => {
+    attachRecognitionRef.current = attachRecognition;
+  }, [attachRecognition]);
+
   const startRecording = useCallback(async () => {
-    if (isRecording || isStartingRecording || isSpeaking) return;
+    if (pausedRef.current || isRecording || isStartingRecording || isSpeaking) return;
     const SpeechRecognition = getSpeechRecognitionConstructor();
     const shouldRecordAudio = recordAudioLocally || !SpeechRecognition;
 
@@ -619,6 +714,8 @@ export function InterviewPage() {
     }
 
     discardCurrentRecording();
+    // Kalau masih ada teks dari rekaman sebelumnya, rekaman baru tidak mencakupnya: pakai teks.
+    transcriptEditedRef.current = speechAnswerRef.current.trim().length > 0;
     const recordingAttempt = ++recordingAttemptRef.current;
     setIsStartingRecording(true);
     setSessionError(null);
@@ -648,8 +745,9 @@ export function InterviewPage() {
           "audio/mp4",
         ].find((mimeType) => MediaRecorder.isTypeSupported(mimeType));
         const recorder = preferredMimeType
-          ? new MediaRecorder(stream, { mimeType: preferredMimeType })
-          : new MediaRecorder(stream);
+          // Bitrate rendah supaya jawaban panjang tetap muat dikirim ke AI
+          ? new MediaRecorder(stream, { mimeType: preferredMimeType, audioBitsPerSecond: 32_000 })
+          : new MediaRecorder(stream, { audioBitsPerSecond: 32_000 });
 
         audioStreamRef.current = stream;
         audioChunksRef.current = [];
@@ -697,89 +795,12 @@ export function InterviewPage() {
           recorderStopResolverRef.current = null;
         };
         recorder.start(250);
+        if (pausedRef.current) recorder.pause();
       } else {
         recordingStartedAtRef.current = Date.now();
       }
 
-      if (SpeechRecognition) {
-        const recognition = new SpeechRecognition();
-        recognition.lang = language === "id" ? "id-ID" : "en-US";
-        recognition.continuous = true;
-        recognition.interimResults = true;
-
-        recognition.onresult = (event) => {
-          if (recognitionRef.current !== recognition) return;
-          const baseTranscript = speechAnswerRef.current.trim();
-          let finalDelta = "";
-          let interimTranscript = "";
-
-          for (let i = event.resultIndex; i < event.results.length; i += 1) {
-            const result = event.results[i];
-            const text = result?.[0]?.transcript?.trim();
-            if (!text) continue;
-            if (result.isFinal) {
-              finalDelta = finalDelta ? `${finalDelta} ${text}`.trim() : text;
-            } else {
-              interimTranscript = text;
-            }
-          }
-
-          if (finalDelta) {
-            speechAnswerRef.current = baseTranscript
-              ? `${baseTranscript} ${finalDelta}`.trim()
-              : finalDelta;
-          }
-
-          const stableTranscript = speechAnswerRef.current.trim();
-          const preview = interimTranscript
-            ? [stableTranscript, interimTranscript].filter(Boolean).join(" ")
-            : stableTranscript;
-          setUserAnswer(preview);
-
-          scheduleSilenceAutoSubmit();
-        };
-
-        recognition.onerror = (event) => {
-          if (recognitionRef.current !== recognition) return;
-          recognitionRef.current = null;
-          // If MediaRecorder is running, keep recording audio! Gemini can transcribe it as fallback.
-          if (recorderRef.current && recorderRef.current.state !== "inactive") {
-            if (event.error === "not-allowed") {
-              void stopRecordingAndFinalize();
-              setSessionError(
-                language === "id"
-                  ? "Izin mikrofon ditolak. Izinkan mikrofon di browser atau gunakan jawaban teks."
-                  : "Microphone access denied. Allow mic access or switch to text."
-              );
-            }
-            return;
-          }
-          clearAnswerSilenceTimer();
-          setIsRecording(false);
-          if (event.error === "not-allowed") {
-            setSessionError(
-              language === "id"
-                ? "Izin mikrofon ditolak. Izinkan akses mikrofon di browser atau gunakan jawaban teks."
-                : "Microphone access denied. Allow mic access or use text."
-            );
-          }
-        };
-
-        recognition.onend = () => {
-          if (recognitionRef.current === recognition) {
-            recognitionRef.current = null;
-            // If user didn't stop manually and MediaRecorder isn't active, end recording state cleanly
-            if (!recorderRef.current || recorderRef.current.state === "inactive") {
-              clearAnswerSilenceTimer();
-              setIsRecording(false);
-            }
-          }
-        };
-
-        recognitionRef.current = recognition;
-        setUserAnswer(speechAnswerRef.current);
-        recognition.start();
-      }
+      attachRecognitionRef.current();
 
       setIsStartingRecording(false);
       setIsRecording(true);
@@ -1015,8 +1036,67 @@ export function InterviewPage() {
     }
   };
 
+  const enterFullscreen = () => {
+    if (document.fullscreenElement) return;
+    // iPhone tidak mendukung layar penuh untuk halaman; jeda tetap jalan saat pindah tab.
+    void document.documentElement.requestFullscreen?.().catch(() => { });
+  };
+
+  const pauseSession = useCallback(() => {
+    if (pausedRef.current) return;
+    pausedRef.current = true;
+    pausedAtRef.current = Date.now();
+    setIsPaused(true);
+    clearAnswerSilenceTimer();
+    stopSpeechOutput();
+    const recognition = recognitionRef.current;
+    recognitionRef.current = null;
+    try {
+      recognition?.stop();
+    } catch {
+      // ignore
+    }
+    if (recorderRef.current?.state === "recording") recorderRef.current.pause();
+  }, [clearAnswerSilenceTimer, stopSpeechOutput]);
+
+  const resumeSession = () => {
+    enterFullscreen();
+    pausedRef.current = false;
+    setIsPaused(false);
+    if (isRecording) {
+      if (recordingStartedAtRef.current && pausedAtRef.current) {
+        recordingStartedAtRef.current += Date.now() - pausedAtRef.current;
+      }
+      if (recorderRef.current?.state === "paused") recorderRef.current.resume();
+      attachRecognitionRef.current();
+    } else if (voiceMode && activeQuestion && !currentEvaluation && !userAnswer.trim() && !recordingUrl) {
+      speakText(activeQuestion.question, () => void startRecordingRef.current());
+    }
+    pausedAtRef.current = null;
+  };
+
+  useEffect(() => {
+    if (step !== "interviewing") return;
+    const onFullscreenChange = () => {
+      if (!document.fullscreenElement) pauseSession();
+    };
+    const onVisibilityChange = () => {
+      if (document.hidden) pauseSession();
+    };
+    document.addEventListener("fullscreenchange", onFullscreenChange);
+    document.addEventListener("visibilitychange", onVisibilityChange);
+    return () => {
+      document.removeEventListener("fullscreenchange", onFullscreenChange);
+      document.removeEventListener("visibilitychange", onVisibilityChange);
+      pausedRef.current = false;
+      setIsPaused(false);
+      if (document.fullscreenElement) void document.exitFullscreen().catch(() => { });
+    };
+  }, [step, pauseSession]);
+
   const handleStartSession = async (e?: React.FormEvent) => {
     if (e) e.preventDefault();
+    enterFullscreen();
     stopHardwareTest();
     unlockSpeechSynthesis();
     setLoading(true);
@@ -1060,6 +1140,7 @@ export function InterviewPage() {
         setStep("interviewing");
       }
     } catch (err: unknown) {
+      if (document.fullscreenElement) void document.exitFullscreen().catch(() => { });
       setSessionError(
         err instanceof Error
           ? err.message
@@ -1128,9 +1209,14 @@ export function InterviewPage() {
         );
       }
 
-      // If browser Web Speech API yielded empty/short text while audio was recorded, attach audio for Gemini transcription
+      // Rekaman suara jadi acuan utama karena transkrip browser sering meleset.
+      // Kalau peserta mengedit teksnya sendiri, teks itu yang dipakai.
       let audioPayload: { data: string; mimeType: string } | undefined;
-      if (audioBlob && answerText.length < 10 && audioBlob.size <= MAX_AUDIO_FALLBACK_BYTES) {
+      if (
+        audioBlob &&
+        audioBlob.size <= MAX_AUDIO_FALLBACK_BYTES &&
+        (!transcriptEditedRef.current || !answerText)
+      ) {
         const base64 = await blobToBase64(audioBlob);
         audioPayload = {
           data: base64,
@@ -1140,7 +1226,7 @@ export function InterviewPage() {
 
       const evaluation = await evaluateMockInterviewAnswer({
         question: currentQ.question,
-        answer: answerText,
+        answer: audioPayload ? "" : answerText,
         audioAnswer: audioPayload,
         category: currentQ.category,
         targetSkillOrTopic: currentQ.targetSkillOrTopic,
@@ -1157,7 +1243,7 @@ export function InterviewPage() {
       });
 
       const resolvedAnswer = evaluation.transcript?.trim() || answerText || "(Jawaban suara)";
-      if (evaluation.transcript?.trim() && !answerText) {
+      if (audioPayload && evaluation.transcript?.trim()) {
         setUserAnswer(evaluation.transcript.trim());
         if (audioBlob && effectiveDurationMs > 0) {
           answerMetrics = calculateAnswerDeliveryMetrics(
@@ -1450,7 +1536,31 @@ export function InterviewPage() {
 
   return (
     <div className="min-h-screen bg-paper flex flex-col justify-between">
-      <Header />
+      {step !== "interviewing" && <Header />}
+
+      {step === "interviewing" && isPaused && (
+        <div
+          role="alertdialog"
+          aria-modal="true"
+          aria-label="Wawancara dijeda"
+          className="fixed inset-0 z-[100] flex items-center justify-center bg-ink/90 p-6"
+        >
+          <div className="w-full max-w-sm rounded-2xl bg-paper-raised p-6 text-center shadow-xl">
+            <h2 className="font-serif text-xl font-bold text-ink">Wawancara dijeda</h2>
+            <p className="mt-2 text-sm text-ink-soft">
+              Kamu keluar dari layar wawancara. Lanjutkan untuk kembali ke layar penuh.
+            </p>
+            <button
+              type="button"
+              autoFocus
+              onClick={resumeSession}
+              className="mt-5 w-full rounded-full bg-forest px-5 py-2.5 text-sm font-bold text-white"
+            >
+              Lanjutkan wawancara
+            </button>
+          </div>
+        </div>
+      )}
 
       <main className="mx-auto w-full max-w-5xl flex-1 px-4 py-5 sm:px-6 sm:py-8">
         {/* Breadcrumb & Actions */}
@@ -1799,7 +1909,7 @@ export function InterviewPage() {
                             Rekam suara jawaban &amp; analisis tempo/filler/jeda
                           </span>
                           <span className="block text-[11px] text-ink-soft">
-                            Rekaman bisa diputar ulang; hanya dikirim ke AI sebagai cadangan bila transkrip browser kosong.
+                            Rekaman dikirim ke Google Gemini supaya transkripnya lebih akurat. Bisa diputar ulang.
                           </span>
                         </span>
                       </label>
@@ -2194,7 +2304,7 @@ export function InterviewPage() {
                     <div>
                       <div className="mb-1 flex items-center justify-between text-[11px] text-ink-soft">
                         <span>
-                          Transkrip Langsung {!isRecording && "(bisa diedit sebelum dinilai)"}
+                          Transkrip sementara {!isRecording && "(versi akurat muncul setelah dinilai)"}
                         </span>
                         <span>
                           {userAnswer.trim().split(/\s+/).filter(Boolean).length} kata
@@ -2204,6 +2314,7 @@ export function InterviewPage() {
                         rows={4}
                         value={userAnswer}
                         onChange={(e) => {
+                          transcriptEditedRef.current = true;
                           speechAnswerRef.current = e.target.value;
                           setUserAnswer(e.target.value);
                           clearAnswerSilenceTimer();
