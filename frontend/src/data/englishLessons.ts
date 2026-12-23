@@ -102,3 +102,58 @@ export const ENGLISH_TRACKS: EnglishTrack[] = [
     ],
   },
 ];
+
+export type EnglishLevel = "dasar" | "lanjut";
+
+export const ADVANCED_EXERCISES: Record<EnglishTrackId, Exercise[]> = {
+  business: [
+    choice("Menolak rapat dengan sopan:", "I'm afraid I can't make it. Could we find another time?", ["I can't come to the meeting, so please cancel it.", "I don't want to attend this time, sorry about that."], "Tolak, lalu tawarkan alternatif."),
+    choice("Mengingatkan atasan soal persetujuan:", "Just a gentle reminder that this is pending your approval.", ["As I said before, you still haven't approved this.", "Please approve this now because I have been waiting."], "\"Gentle reminder\" menagih tanpa menyalahkan."),
+    choice("Arti \"Can you loop me in?\"", "Libatkan saya dalam pembahasannya", ["Ulangi pembahasannya dari awal", "Keluarkan saya dari daftar email"], "\"Loop in\" = ikut dilibatkan."),
+    choice("\"I'll get back to you by EOD.\" EOD artinya?", "Sebelum jam kerja hari ini selesai", ["Sebelum akhir minggu ini", "Segera setelah rapat selesai"], "EOD = end of day."),
+    arrange("Susun: \"Bisakah Anda memperjelas maksudnya?\"", "Could you clarify what you mean", "Setelah \"what\" urutannya subjek lalu kata kerja."),
+    arrange("Susun: \"Saya akan menindaklanjutinya besok.\"", "I will follow up on this tomorrow", "\"Follow up on\" = menindaklanjuti."),
+    listen("Let's table this until we have more data.", "Menunda bahasan sampai datanya cukup", ["Membuat tabel dari data yang ada", "Memutuskan sekarang tanpa data"], "Di Amerika \"table\" = tunda; di Inggris bisa berarti ajukan."),
+    listen("I don't think we're on the same page.", "Pemahaman kita belum sama", ["Kita membuka halaman yang berbeda", "Kita tidak bekerja di tim yang sama"], "\"On the same page\" = sepaham."),
+  ],
+  remote: [
+    choice("Minta bantuan lewat chat tanpa bikin orang menunggu:", "Hi! The export fails with a timeout. Any idea where to check?", ["Hi, are you there? I have a question for you.", "Hello, can I ask something when you have time?"], "Langsung tulis konteks dan pertanyaannya."),
+    choice("Arti \"I have a hard stop at three.\"", "Saya harus selesai tepat jam tiga", ["Saya baru bisa mulai jam tiga", "Saya akan kesulitan sekitar jam tiga"], "\"Hard stop\" = batas waktu yang tidak bisa mundur."),
+    choice("Koneksimu putus-putus:", "Sorry, you're breaking up. Could you say that again?", ["Sorry, you are broken. Please repeat your voice.", "Your signal is damaged, so talk one more time."], "\"Breaking up\" dipakai untuk suara terputus."),
+    choice("Arti \"Let's sync async.\"", "Berbagi kabar lewat tulisan, tanpa rapat", ["Rapat mendadak saat itu juga", "Menyamakan jam kerja semua orang"], "Async = tidak harus online bersamaan."),
+    arrange("Susun: \"Saya akan bagikan catatannya setelah rapat.\"", "I will share the notes after the meeting", "Catatan rapat = notes atau minutes."),
+    arrange("Susun: \"Bisakah kita geser ke jam yang lebih pagi?\"", "Can we move it to an earlier slot", "\"Slot\" = jatah waktu."),
+    listen("Feel free to ping me if anything comes up.", "Silakan hubungi saya kalau ada sesuatu", ["Jangan hubungi saya kalau ada masalah", "Saya akan menghubungimu setiap jam"], "\"Ping\" = kirim pesan singkat."),
+    listen("I'm heads down on the report until noon.", "Sedang fokus penuh sampai siang", ["Sedang tidak enak badan sampai siang", "Baru mulai bekerja setelah siang"], "\"Heads down\" = fokus, jangan diganggu."),
+  ],
+  tech: [
+    choice("Tidak setuju di code review:", "I see your point, but this might slow down large queries.", ["I see your point, but your idea is not going to work.", "I understand, but I will just keep my own version."], "Jelaskan dampaknya, bukan orangnya."),
+    choice("Arti \"This is out of scope.\"", "Di luar cakupan pekerjaan yang disepakati", ["Di luar kemampuan tim saat ini", "Sudah lewat dari tenggat waktu"], "\"Scope\" = cakupan."),
+    choice("Memberi estimasi yang jujur:", "I estimate two days, assuming the API is ready.", ["It will be done soon, please don't worry about it.", "Maybe two days, maybe more, I really can't say."], "Sebutkan asumsi di balik estimasi."),
+    choice("Arti \"Let's not reinvent the wheel.\"", "Pakai solusi yang sudah ada", ["Rancang ulang dari nol", "Tunda sampai ada ide baru"], "Idiom umum saat memilih library."),
+    arrange("Susun: \"Saya belum bisa mereproduksi bug-nya.\"", "I have not been able to reproduce the bug", "Pola: have not been able to + kata kerja."),
+    arrange("Susun: \"Perubahan ini bisa merusak fitur lama.\"", "This change might break existing features", "\"Existing\" = yang sudah ada."),
+    listen("It's a quick fix, but we'll need to revisit it.", "Perbaikan sementara yang perlu dikaji lagi", ["Perbaikan permanen yang sudah selesai", "Perbaikan besar yang butuh waktu lama"], "\"Revisit\" = tinjau ulang."),
+    listen("Can you walk me through your approach?", "Minta dijelaskan pendekatanmu bertahap", ["Minta ditemani berjalan ke ruangan", "Minta pendekatanmu diganti"], "\"Walk me through\" = jelaskan langkah demi langkah."),
+  ],
+  customer: [
+    choice("Tidak bisa memenuhi permintaan:", "I can't offer a refund, but I can send a replacement today.", ["Refunds are impossible, that is simply our company rule.", "I can't do that, so you need to contact someone else."], "Selalu tawarkan jalan lain."),
+    choice("Memastikan masalahnya benar:", "Just to confirm, you were billed but got no receipt?", ["So what you want is money back, is that all of it?", "Are you sure that you really did not get a receipt?"], "Ulangi masalahnya secara netral."),
+    choice("Arti \"I'd like to speak to a manager.\"", "Pelanggan minta bicara dengan atasan", ["Pelanggan ingin melamar jadi manajer", "Pelanggan ingin memuji manajer"], "Tanggapi tenang, jangan defensif."),
+    choice("Memberi batas waktu yang jelas:", "You'll hear from us within two business days.", ["We will contact you as soon as we are able to.", "Please just wait until our team has some news."], "Angka lebih menenangkan daripada \"secepatnya\"."),
+    arrange("Susun: \"Saya mengerti betapa mengecewakannya ini.\"", "I understand how frustrating this must be", "Kalimat empati yang umum."),
+    arrange("Susun: \"Izinkan saya menyambungkan Anda ke tim terkait.\"", "Let me transfer you to the right team", "\"Transfer\" = sambungkan."),
+    listen("The item arrived damaged and I want a replacement.", "Barang rusak dan minta diganti", ["Barang rusak dan minta uang kembali", "Barang belum datang dan minta dikirim"], "Replacement = ganti barang, refund = uang kembali."),
+    listen("I've been waiting on hold for twenty minutes.", "Sudah menunggu di telepon 20 menit", ["Sudah menahan pesanan 20 menit", "Akan menunggu lagi 20 menit"], "\"On hold\" = menunggu di sambungan."),
+  ],
+  sales: [
+    choice("Menawar balik saat diminta diskon:", "We could do 10% off if you commit to a yearly plan.", ["We can give a discount if that makes you buy today.", "Our price is fixed, so please take it or leave it."], "Diskon ditukar dengan komitmen."),
+    choice("Arti \"We'll need to run this by legal.\"", "Perlu dicek dulu oleh tim hukum", ["Sudah disetujui tim hukum", "Akan dibawa ke pengadilan"], "\"Run by\" = minta pendapat."),
+    choice("Membuka presentasi:", "Today I'll cover three things: the problem, our plan, and cost.", ["Today I will talk about many things, so please listen.", "Okay, I just start now and we will see where it goes."], "Sebutkan agenda di awal."),
+    choice("Arti \"They went silent after the quote.\"", "Tidak membalas setelah dikirimi penawaran harga", ["Menolak setelah membaca kutipan", "Langsung setuju tanpa komentar"], "\"Quote\" = penawaran harga."),
+    arrange("Susun: \"Apa tantangan terbesar Anda saat ini?\"", "What is your biggest challenge right now", "Pertanyaan pembuka untuk menggali kebutuhan."),
+    arrange("Susun: \"Saya akan hubungi lagi minggu depan.\"", "I will reach out again next week", "\"Reach out\" = menghubungi."),
+    listen("Let's circle back once your budget is approved.", "Dibahas lagi setelah anggaran disetujui", ["Dibahas sebelum anggaran dibuat", "Dibatalkan karena anggaran ditolak"], "\"Once\" = setelah."),
+    listen("That sounds promising, but I need to sleep on it.", "Tertarik, tapi perlu waktu berpikir", ["Tertarik dan setuju sekarang", "Tidak tertarik sama sekali"], "\"Sleep on it\" = pikirkan dulu semalam."),
+  ],
+};

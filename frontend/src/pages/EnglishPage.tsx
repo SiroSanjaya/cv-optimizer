@@ -3,9 +3,10 @@ import { Flame, Heart, Star, Volume2, X } from "lucide-react";
 import { Header } from "../components/Header";
 import { useAuth } from "../context/AuthContextValue";
 import { getApplications, getSavedJobs } from "../lib/api";
-import type { EnglishTrack, Exercise } from "../data/englishLessons";
+import type { EnglishLevel, EnglishTrack, Exercise } from "../data/englishLessons";
 import {
   MAX_HEARTS, buildLesson, completeLesson, loadProgress, matchTracks, saveProgress, shuffle,
+  exerciseKey, loadHistory, saveHistory,
 } from "../lib/englishProgress";
 
 function speak(text: string) {
@@ -107,18 +108,20 @@ export function EnglishPage() {
     return () => { active = false; };
   }, []);
 
+  const [level, setLevel] = useState<EnglishLevel>("dasar");
   const matches = useMemo(() => matchTracks(jobTitles), [jobTitles]);
   const finished = track !== null && (index >= lesson.length || hearts <= 0);
 
   const start = (next: EnglishTrack) => {
     setTrack(next);
-    setLesson(buildLesson(next));
+    setLesson(buildLesson(next, level, loadHistory(userId)));
     setIndex(0);
     setHearts(MAX_HEARTS);
     setScore(0);
   };
 
   const answer = (correct: boolean) => {
+    saveHistory(userId, { ...loadHistory(userId), [exerciseKey(lesson[index])]: correct });
     const nextScore = score + (correct ? 1 : 0);
     const nextHearts = hearts - (correct ? 0 : 1);
     setScore(nextScore);
@@ -148,6 +151,13 @@ export function EnglishPage() {
             <p className="text-sm text-ink-soft">
               5 soal per latihan. Urutannya disesuaikan dengan lowongan yang kamu simpan atau lamar.
             </p>
+            <div className="flex gap-2">
+              {(["dasar", "lanjut"] as const).map((item) => (
+                <button key={item} type="button" aria-pressed={level === item} onClick={() => setLevel(item)} className={`rounded-full border-2 px-5 py-2 text-sm font-bold capitalize ${level === item ? "border-forest bg-forest text-white" : "border-line bg-paper-raised text-ink"}`}>
+                  {item}
+                </button>
+              ))}
+            </div>
             {matches.map(({ track: item, jobTitle }) => (
               <button key={item.id} type="button" onClick={() => start(item)} className="block w-full rounded-2xl border border-line bg-paper-raised p-4 text-left shadow-sm hover:border-forest">
                 <span className="block font-bold text-ink">{item.title}</span>

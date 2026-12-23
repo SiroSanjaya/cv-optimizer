@@ -1,4 +1,4 @@
-import { ENGLISH_TRACKS, type EnglishTrack, type Exercise } from "../data/englishLessons";
+import { ADVANCED_EXERCISES, ENGLISH_TRACKS, type EnglishLevel, type EnglishTrack, type Exercise } from "../data/englishLessons";
 
 export const LESSON_LENGTH = 5;
 export const MAX_HEARTS = 3;
@@ -30,8 +30,21 @@ export function shuffle<T>(items: T[]): T[] {
   return out;
 }
 
-export function buildLesson(track: EnglishTrack): Exercise[] {
-  return shuffle(track.exercises).slice(0, LESSON_LENGTH).map((exercise) =>
+/** true = terakhir dijawab benar, false = salah */
+export type History = Record<string, boolean>;
+
+export const exerciseKey = (exercise: Exercise) =>
+  exercise.type === "listen" ? exercise.audio : `${exercise.prompt}|${exercise.answer}`;
+
+export function buildLesson(track: EnglishTrack, level: EnglishLevel = "dasar", history: History = {}): Exercise[] {
+  const pool = level === "lanjut" ? ADVANCED_EXERCISES[track.id] : track.exercises;
+  // yang pernah salah dulu, lalu yang belum pernah muncul, terakhir yang sudah benar
+  const rank = (exercise: Exercise) => {
+    const result = history[exerciseKey(exercise)];
+    return result === false ? 0 : result === undefined ? 1 : 2;
+  };
+  const picked = shuffle(pool).sort((a, b) => rank(a) - rank(b)).slice(0, LESSON_LENGTH);
+  return shuffle(picked).map((exercise) =>
     exercise.type === "arrange" ? exercise : { ...exercise, options: shuffle(exercise.options) }
   );
 }
@@ -46,6 +59,24 @@ export function completeLesson(progress: Progress, xp: number, now = new Date())
     ? progress.streak
     : progress.lastDay === yesterday ? progress.streak + 1 : 1;
   return { xp: progress.xp + xp, streak, lastDay: today };
+}
+
+const historyKey = (userId: string) => `satsetcv_english_history_${userId}`;
+
+export function loadHistory(userId: string): History {
+  try {
+    return (JSON.parse(localStorage.getItem(historyKey(userId)) ?? "null") as History | null) ?? {};
+  } catch {
+    return {};
+  }
+}
+
+export function saveHistory(userId: string, history: History): void {
+  try {
+    localStorage.setItem(historyKey(userId), JSON.stringify(history));
+  } catch {
+    // penyimpanan diblokir: riwayat soal tidak disimpan
+  }
 }
 
 const key = (userId: string) => `satsetcv_english_${userId}`;
