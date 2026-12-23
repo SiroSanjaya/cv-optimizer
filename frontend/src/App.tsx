@@ -53,6 +53,10 @@ const AdminDashboardPage = lazy(() =>
   import("./pages/AdminDashboardPage").then((module) => ({ default: module.AdminDashboardPage }))
 );
 
+const EnglishPage = lazy(() =>
+  import("./pages/EnglishPage").then((module) => ({ default: module.EnglishPage }))
+);
+
 function RequireAuth() {
   const { user, isLoading } = useAuth();
   const location = useLocation();
@@ -109,6 +113,7 @@ function App() {
                 <Route path="/vault" element={<VaultPage />} />
                 <Route path="/tracker" element={<ApplicationsPage />} />
                 <Route path="/interview" element={<InterviewPage />} />
+                <Route path="/english" element={<EnglishPage />} />
               </Route>
             </Routes>
           </Suspense>

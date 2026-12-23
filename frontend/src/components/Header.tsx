@@ -18,6 +18,7 @@ import {
   Sparkles,
   User as UserIcon,
   X,
+  Languages,
 } from "lucide-react";
 
 const primaryNavItems = [
@@ -59,6 +60,7 @@ export function Header() {
   const mobileNavItems = user
     ? [
         ...primaryNavItems,
+        { to: "/english", label: "English Practice", icon: Languages },
         { to: "/career-development", label: "Pengembangan Karier", icon: Sparkles },
         { to: "/interview", label: "Latihan Wawancara", icon: Sparkles },
       ]
@@ -169,6 +171,12 @@ export function Header() {
                     >
                       <Sparkles className="h-4 w-4" />
                       Pengembangan Karier
+                    </Link>
+                  )}
+                  {user && (
+                    <Link to="/english" onClick={closeMenus} className={linkClass("/english")}>
+                      <Languages className="h-4 w-4" />
+                      English Practice
                     </Link>
                   )}
                   <Link
