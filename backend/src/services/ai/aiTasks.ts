@@ -5,6 +5,7 @@ import { getRedisClient } from "../../utils/redis";
 import { Errors } from "../../utils/AppError";
 import { encryptJobValue, decryptJobValue } from "./jobEncryption";
 import type { AiJobRequest } from "../../schemas/aiJob.schemas";
+import { getInlineAiJobStatus, startInlineAiJob } from "./inlineAiJobs";
 
 const AI_QUEUE_NAME = "cv-optimizer-ai";
 const DEFAULT_MONTHLY_QUOTA = 10;
@@ -144,6 +145,10 @@ export async function submitAiJob(
   await reserveMonthlyAction(userId, jobId);
 
   try {
+    if (process.env.VERCEL) {
+      await startInlineAiJob(jobId, userId, request, settleMonthlyAction);
+      return { jobId, status: "waiting" };
+    }
     await getQueue().add(request.task, {
       userId,
       payload: encryptedPayload,
@@ -159,6 +164,9 @@ export async function getAiJobStatus(
   jobId: string,
   userId: string
 ): Promise<AiJobStatus> {
+  if (process.env.VERCEL) {
+    return getInlineAiJobStatus(jobId, userId, settleMonthlyAction);
+  }
   const job: Job<AiJobData, ReturnType<typeof encryptJobValue>> | undefined =
     await getQueue().getJob(jobId);
   if (!job || job.data.userId !== userId) {
